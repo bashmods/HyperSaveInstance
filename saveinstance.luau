@@ -7377,7 +7377,7 @@ end)()
 			safeWriteFile(OPTIONS.ScriptGraphFile, raw)
 		end
 	end
-	function HSI.HSI.writeRequireGraph()
+	function HSI.writeRequireGraph()
 		if not OPTIONS.RequireGraph then
 			return
 		end

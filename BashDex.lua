@@ -15793,7 +15793,7 @@ Main = (function()
 
 		local writefile,makefolder = env.writefile,env.makefolder
 
-		makefolder("dex")
+		makefolder("bashdex")
 		makefolder("bashdex/assets")
 		makefolder("bashdex/saved")
 		makefolder("bashdex/plugins")
@@ -16075,10 +16075,10 @@ local function main()
 	setmetatable(seen, { __mode = "k" })
  
 	local colors = {
-		out_remote   = Color3.fromRGB(100, 200, 255),
-		in_remote    = Color3.fromRGB(120, 255, 120),
-		out_bindable = Color3.fromRGB(255, 200, 80),
-		in_bindable  = Color3.fromRGB(255, 140, 60),
+		out_remote   = Color3.fromRGB(255, 70, 70),
+		in_remote    = Color3.fromRGB(255, 140, 70),
+		out_bindable = Color3.fromRGB(220, 30, 30),
+		in_bindable  = Color3.fromRGB(255, 105, 105),
 	}
  
 	local remote_classes = {
@@ -16126,7 +16126,7 @@ local function main()
 		local col = color_for(entry.dir, entry.class)
  
 		local row = Instance.new("Frame")
-		row.BackgroundColor3 = Color3.fromRGB(38, 38, 38)
+		row.BackgroundColor3 = Color3.fromRGB(18, 12, 12)
 		row.BorderSizePixel  = 0
 		row.Size             = UDim2.new(1, 0, 0, 36)
 		row.ClipsDescendants = true
@@ -16142,7 +16142,7 @@ local function main()
 		tl.Size      = UDim2.new(0, 55, 0, 18)
 		tl.Font      = Enum.Font.Code
 		tl.TextSize  = 11
-		tl.TextColor3 = Color3.fromRGB(130, 130, 130)
+		tl.TextColor3 = Color3.fromRGB(160, 110, 110)
 		tl.TextXAlignment = Enum.TextXAlignment.Left
 		tl.Text = entry.time
  
@@ -16162,7 +16162,7 @@ local function main()
 		ml.Size      = UDim2.new(0, 120, 0, 18)
 		ml.Font      = Enum.Font.Code
 		ml.TextSize  = 12
-		ml.TextColor3 = Color3.fromRGB(200, 200, 200)
+		ml.TextColor3 = Color3.fromRGB(235, 200, 200)
 		ml.TextXAlignment = Enum.TextXAlignment.Left
 		ml.Text = ":" .. entry.method .. "()"
  
@@ -16172,7 +16172,7 @@ local function main()
 		pl.Size      = UDim2.new(0.5, -10, 0, 15)
 		pl.Font      = Enum.Font.Code
 		pl.TextSize  = 11
-		pl.TextColor3 = Color3.fromRGB(160, 160, 160)
+		pl.TextColor3 = Color3.fromRGB(190, 130, 130)
 		pl.TextXAlignment = Enum.TextXAlignment.Left
 		pl.TextTruncate = Enum.TextTruncate.AtEnd
 		pl.Text = entry.path
@@ -16183,21 +16183,21 @@ local function main()
 		al.Size      = UDim2.new(0.5, -6, 0, 15)
 		al.Font      = Enum.Font.Code
 		al.TextSize  = 11
-		al.TextColor3 = Color3.fromRGB(210, 210, 140)
+		al.TextColor3 = Color3.fromRGB(255, 190, 150)
 		al.TextXAlignment = Enum.TextXAlignment.Right
 		al.TextTruncate = Enum.TextTruncate.AtEnd
 		al.Text = entry.args
  
 		row.InputBegan:Connect(function(i)
 			if i.UserInputType == Enum.UserInputType.MouseMovement then
-				row.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+				row.BackgroundColor3 = Color3.fromRGB(48, 14, 14)
 			elseif i.UserInputType == Enum.UserInputType.MouseButton2 and setclipboard then
 				setclipboard(entry.path)
 			end
 		end)
 		row.InputEnded:Connect(function(i)
 			if i.UserInputType == Enum.UserInputType.MouseMovement then
-				row.BackgroundColor3 = Color3.fromRGB(38, 38, 38)
+				row.BackgroundColor3 = Color3.fromRGB(18, 12, 12)
 			end
 		end)
  
@@ -16309,6 +16309,10 @@ local function main()
 			pcall(function() con:Disconnect() end)
 		end
 		hook_cons = {}
+		if namecall_orig and hookmetamethod then
+			pcall(hookmetamethod, game, "__namecall", namecall_orig)
+			namecall_orig = nil
+		end
  
 		seen = {}
 		setmetatable(seen, { __mode = "k" })
@@ -16316,19 +16320,19 @@ local function main()
  
 	local function make_btn(parent, text, x, w)
 		local btn = Instance.new("TextButton")
-		btn.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+		btn.BackgroundColor3 = Color3.fromRGB(52, 18, 18)
 		btn.BorderSizePixel  = 0
 		btn.Font             = Enum.Font.SourceSans
 		btn.TextSize         = 13
-		btn.TextColor3       = Color3.new(1, 1, 1)
+		btn.TextColor3       = Color3.new(1, 0.92, 0.92)
 		btn.Text             = text
 		btn.AutoButtonColor  = false
 		btn.Size             = UDim2.new(0, w, 0, 18)
 		btn.Position         = UDim2.new(0, x, 0, 2)
 		btn.Parent           = parent
 		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 3)
-		btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(68, 68, 68) end)
-		btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(55, 55, 55) end)
+		btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(92, 24, 24) end)
+		btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(52, 18, 18) end)
 		return btn
 	end
  
@@ -16339,7 +16343,7 @@ local function main()
 		spy.Window = window
  
 		local toolbar = Instance.new("Frame")
-		toolbar.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+		toolbar.BackgroundColor3 = Color3.fromRGB(24, 10, 10)
 		toolbar.BorderSizePixel  = 0
 		toolbar.Size             = UDim2.new(1, 0, 0, 22)
 		toolbar.Parent           = window.GuiElems.Content
@@ -16354,7 +16358,7 @@ local function main()
 		status_label.BackgroundTransparency = 1
 		status_label.Font       = Enum.Font.SourceSans
 		status_label.TextSize   = 12
-		status_label.TextColor3 = Color3.fromRGB(110, 110, 110)
+		status_label.TextColor3 = Color3.fromRGB(190, 120, 120)
 		status_label.TextXAlignment = Enum.TextXAlignment.Right
 		status_label.Size       = UDim2.new(1, -274, 1, 0)
 		status_label.Position   = UDim2.new(0, 272, 0, 0)
@@ -16362,7 +16366,7 @@ local function main()
 		status_label.Parent     = toolbar
  
 		local search_bar = Instance.new("Frame")
-		search_bar.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+		search_bar.BackgroundColor3 = Color3.fromRGB(18, 10, 10)
 		search_bar.BorderSizePixel  = 0
 		search_bar.Size             = UDim2.new(1, 0, 0, 20)
 		search_bar.Position         = UDim2.new(0, 0, 0, 22)
@@ -16371,7 +16375,7 @@ local function main()
 		local search_box = Instance.new("TextBox", search_bar)
 		search_box.BackgroundTransparency = 1
 		search_box.PlaceholderText  = "filter…"
-		search_box.PlaceholderColor3 = Color3.fromRGB(80, 80, 80)
+		search_box.PlaceholderColor3 = Color3.fromRGB(145, 100, 100)
 		search_box.Text             = ""
 		search_box.Font             = Enum.Font.Code
 		search_box.TextSize         = 13
@@ -16386,7 +16390,7 @@ local function main()
 		end)
  
 		local list_container = Instance.new("Frame")
-		list_container.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+		list_container.BackgroundColor3 = Color3.fromRGB(12, 8, 8)
 		list_container.BorderSizePixel  = 0
 		list_container.Size             = UDim2.new(1, -16, 1, -42)
 		list_container.Position         = UDim2.new(0, 0, 0, 42)
@@ -16415,9 +16419,9 @@ local function main()
  
 		start_btn.MouseButton1Click:Connect(function()
 			start()
-			start_btn.BackgroundColor3 = Color3.fromRGB(28, 95, 48)
+			start_btn.BackgroundColor3 = Color3.fromRGB(130, 20, 20)
 			start_btn.Text = "▶ active"
-			stop_btn.BackgroundColor3  = Color3.fromRGB(55, 55, 55)
+			stop_btn.BackgroundColor3  = Color3.fromRGB(52, 18, 18)
 			stop_btn.Text  = "■ stop"
 		end)
  
@@ -16425,7 +16429,7 @@ local function main()
 			stop()
 			start_btn.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
 			start_btn.Text = "▶ start"
-			stop_btn.BackgroundColor3  = Color3.fromRGB(100, 38, 38)
+			stop_btn.BackgroundColor3  = Color3.fromRGB(130, 20, 20)
 			stop_btn.Text  = "■ stopped"
 		end)
  
@@ -16440,8 +16444,8 @@ local function main()
 			paused = not paused
 			pause_btn.Text = paused and "resume" or "pause"
 			pause_btn.BackgroundColor3 = paused
-				and Color3.fromRGB(95, 75, 20)
-				or  Color3.fromRGB(55, 55, 55)
+				and Color3.fromRGB(120, 60, 20)
+				or  Color3.fromRGB(52, 18, 18)
 		end)
  
 		copy_btn.MouseButton1Click:Connect(function()
@@ -16475,10 +16479,726 @@ return {
  
 ]]
  
-if not isfolder("dex")         then makefolder("dex")         end
+if not isfolder("bashdex") then makefolder("bashdex") end
 if not isfolder("bashdex/plugins") then makefolder("bashdex/plugins") end
- 
-writefile("bashdex/plugins/RemoteSpy.lua", plugin_src)
+
+-- Bash Tools Plugin (Search, Decompiler Queue, AI Fix, Memory, Players, Save All)
+
+local bash_tools_src = [==[
+local main_ref, lib_ref, apps_ref, settings_ref, explorer_ref, scriptviewer_ref, env_ref, service_ref, plr_ref
+
+local plugin_data = {
+	name = "BashTools",
+	FriendlyName = "Bash Tools",
+}
+
+local function initDeps(data)
+	main_ref = data.Main
+	lib_ref = data.Lib
+	apps_ref = data.Apps
+	settings_ref = data.Settings
+	env_ref = data.env
+	service_ref = data.service
+	plr_ref = data.plr
+end
+
+local function initAfterMain(t)
+	explorer_ref = t.Explorer
+	scriptviewer_ref = t.ScriptViewer
+end
+
+local C = {
+	bg = Color3.fromRGB(12, 8, 8),
+	panel = Color3.fromRGB(20, 10, 10),
+	panel2 = Color3.fromRGB(30, 12, 12),
+	accent = Color3.fromRGB(190, 25, 25),
+	accent2 = Color3.fromRGB(120, 18, 18),
+	text = Color3.fromRGB(255, 235, 235),
+	muted = Color3.fromRGB(185, 125, 125),
+	good = Color3.fromRGB(255, 160, 120),
+	bad = Color3.fromRGB(255, 70, 70),
+}
+
+local function pathOf(obj)
+	if not obj then return "?" end
+	local ok, full = pcall(function() return obj:GetFullName() end)
+	return ok and full or tostring(obj)
+end
+
+local function sanitize(name)
+	return (tostring(name):gsub("[^%w_%-%.]", "_"):sub(1, 110))
+end
+
+local function collectScripts()
+	local seen, out = {}, {}
+	local function add(inst)
+		if typeof(inst) == "Instance" and inst:IsA("LuaSourceContainer") and not seen[inst] then
+			seen[inst] = true
+			out[#out + 1] = inst
+		end
+	end
+	local ok, desc = pcall(function() return game:GetDescendants() end)
+	if ok and type(desc) == "table" then
+		for _, inst in desc do add(inst) end
+	end
+	local nilf = getnilinstances or get_nil_instances
+	if nilf then
+		local okN, nils = pcall(nilf)
+		if okN and type(nils) == "table" then
+			for _, inst in nils do add(inst) end
+		end
+	end
+	if getloadedmodules then
+		local okM, mods = pcall(getloadedmodules)
+		if okM and type(mods) == "table" then
+			for _, inst in mods do add(inst) end
+		end
+	end
+	return out
+end
+
+local function extractStrings(bc)
+	local out, seen, buf = {}, {}, {}
+	if type(bc) ~= "string" then return out end
+	local function flush()
+		if #buf >= 4 then
+			local s = table.concat(buf)
+			if not seen[s] then
+				seen[s] = true
+				out[#out + 1] = s
+			end
+		end
+		buf = {}
+	end
+	for i = 1, #bc do
+		local b = string.byte(bc, i)
+		if b >= 32 and b <= 126 then
+			buf[#buf + 1] = string.char(b)
+		else
+			flush()
+			if #out >= 50 then break end
+		end
+	end
+	flush()
+	return out
+end
+
+local function inferPurpose(name)
+	local s = string.lower(tostring(name or ""))
+	local rules = {
+		{ "Combat", { "weapon", "sword", "gun", "combat", "attack", "damage", "hitbox", "ability" } },
+		{ "Economy", { "shop", "store", "buy", "cash", "coin", "gem", "currency", "market" } },
+		{ "Data", { "data", "save", "profile", "datastore", "inventory", "load" } },
+		{ "UI", { "gui", "ui", "hud", "menu", "frame", "button", "screen" } },
+		{ "Remotes", { "remote", "network", "server", "client", "event", "rpc" } },
+		{ "Player", { "player", "character", "humanoid", "avatar", "team" } },
+		{ "Pets", { "pet", "unit", "npc", "enemy", "boss", "spawner" } },
+		{ "Progression", { "quest", "mission", "level", "xp", "rebirth", "prestige" } },
+		{ "World", { "map", "world", "zone", "teleport", "door", "portal" } },
+		{ "Security", { "admin", "ban", "kick", "anti", "detect", "secure", "auth" } },
+		{ "Audio/VFX", { "sound", "music", "audio", "animation", "effect", "vfx", "camera", "tween" } },
+		{ "Config", { "config", "settings", "util", "helper", "library", "module" } },
+	}
+	for _, r in rules do
+		for _, kw in r[2] do
+			if s:find(kw, 1, true) then return r[1] end
+		end
+	end
+	return "General"
+end
+
+local function base64Encode(data)
+	local b = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	local out = {}
+	for i = 1, #data, 3 do
+		local a, b1, c = string.byte(data, i, i + 2)
+		local n = (a or 0) * 65536 + (b1 or 0) * 256 + (c or 0)
+		local x1 = math.floor(n / 262144) % 64
+		local x2 = math.floor(n / 4096) % 64
+		local x3 = math.floor(n / 64) % 64
+		local x4 = n % 64
+		out[#out + 1] = b:sub(x1 + 1, x1 + 1)
+			.. b:sub(x2 + 1, x2 + 1)
+			.. (b1 and b:sub(x3 + 1, x3 + 1) or "=")
+			.. (c and b:sub(x4 + 1, x4 + 1) or "=")
+	end
+	return table.concat(out)
+end
+
+local function remoteDecompile(scr)
+	if not (env_ref.request and env_ref.getscriptbytecode) then return nil end
+	local ok, bc = pcall(env_ref.getscriptbytecode, scr)
+	if not ok or type(bc) ~= "string" or bc == "" then return nil end
+	local enc
+	if base64encode then
+		local okE, e = pcall(base64encode, bc)
+		if okE and type(e) == "string" then enc = e end
+	end
+	enc = enc or base64Encode(bc)
+	local hs = service_ref.HttpService
+	local okReq, res = pcall(env_ref.request, {
+		Url = "https://api.lua.expert/v1/decompile",
+		Method = "POST",
+		Headers = { ["content-type"] = "application/json" },
+		Body = hs:JSONEncode({ script = enc }),
+	})
+	if okReq and type(res) == "table" then
+		local status = res.StatusCode or res.status
+		local body = res.Body or res.body
+		if status == 200 and type(body) == "string" and #body > 0 and not body:match("^%s*<") then
+			return body
+		end
+	end
+	return nil
+end
+
+local function decompileAny(scr, useRemote)
+	local src
+	if env_ref.decompile then
+		local ok, result = pcall(env_ref.decompile, scr)
+		if ok and type(result) == "string" and result ~= "" then src = result end
+	end
+	local failed = not src or src:find("^%-%- Failed") ~= nil or src:find("^%-%- Unable") ~= nil or src:find("^%-%- Your Executor") ~= nil
+	if failed and useRemote then
+		local okR, rem = pcall(remoteDecompile, scr)
+		if okR and type(rem) == "string" and rem ~= "" then src = rem end
+	end
+	return src
+end
+
+local function triggerHyperSave(extra)
+	local fn
+	if getgenv then
+		local g = getgenv()
+		fn = g.hypersaveinstance or g.saveinstance or g.BashDexSaveInstance
+	end
+	fn = fn or env_ref.saveinstance
+	if type(fn) ~= "function" then return false, "HyperSaveInstance loader not available" end
+	local opts = {
+		mode = "all",
+		AllInOne = true,
+		Decompile = true,
+		SaveBytecode = true,
+		SaveBytecodeFiles = true,
+		NilInstances = true,
+		SaveAssets = true,
+		RuntimeCapture = true,
+		RuntimePropertyDiff = true,
+		ServerRecovery = true,
+		FreeModelLookup = true,
+		SaveLoadedModules = true,
+		SaveHiddenServices = true,
+		RequestStreamingRegions = true,
+		RemoteSchemaCapture = true,
+		InspectClosures = true,
+		ExportProject = true,
+		ScriptGraph = true,
+		Verify = true,
+		Checkpoint = true,
+		RemoteDecompile = true,
+		RecoverScriptsFromAssets = true,
+		ReadMe = true,
+	}
+	if type(extra) == "table" then
+		for k, v in pairs(extra) do opts[k] = v end
+	end
+	local filename = "HyperSave_" .. tostring(game.PlaceId) .. "_" .. os.date("%Y-%m-%d_%H-%M-%S")
+	local ok, err = pcall(fn, game, filename, opts)
+	return ok, err
+end
+
+local function main()
+	local tools = {}
+	tools.PluginData = plugin_data
+
+	local window, content, statusText
+	local tabs = {}
+	local tabFrames = {}
+	local activeTab
+
+	local function makeButton(parent, text, pos, size, cb)
+		local btn = Instance.new("TextButton")
+		btn.BackgroundColor3 = C.accent2
+		btn.BorderColor3 = C.accent
+		btn.BorderSizePixel = 1
+		btn.TextColor3 = C.text
+		btn.Font = Enum.Font.SourceSansSemibold
+		btn.TextSize = 13
+		btn.Text = text
+		btn.AutoButtonColor = false
+		btn.Position = pos
+		btn.Size = size
+		btn.Parent = parent
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 3)
+		btn.MouseEnter:Connect(function() btn.BackgroundColor3 = C.accent end)
+		btn.MouseLeave:Connect(function() btn.BackgroundColor3 = C.accent2 end)
+		btn.MouseButton1Click:Connect(function()
+			local ok, err = pcall(cb)
+			if not ok then warn("BashTools: " .. tostring(err)) end
+		end)
+		return btn
+	end
+
+	local function makeLabel(parent, text, pos, size)
+		local lbl = Instance.new("TextLabel")
+		lbl.BackgroundTransparency = 1
+		lbl.TextColor3 = C.muted
+		lbl.Font = Enum.Font.SourceSans
+		lbl.TextSize = 13
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.TextTruncate = Enum.TextTruncate.AtEnd
+		lbl.Position = pos
+		lbl.Size = size
+		lbl.Text = text
+		lbl.Parent = parent
+		return lbl
+	end
+
+	local function makeInput(parent, placeholder, pos, size)
+		local box = Instance.new("TextBox")
+		box.BackgroundColor3 = C.panel
+		box.BorderColor3 = C.accent2
+		box.BorderSizePixel = 1
+		box.PlaceholderColor3 = C.muted
+		box.TextColor3 = C.text
+		box.Font = Enum.Font.Code
+		box.TextSize = 13
+		box.ClearTextOnFocus = false
+		box.PlaceholderText = placeholder
+		box.Text = ""
+		box.Position = pos
+		box.Size = size
+		box.Parent = parent
+		return box
+	end
+
+	local function makeScroll(parent, pos, size)
+		local sf = Instance.new("ScrollingFrame")
+		sf.BackgroundColor3 = C.bg
+		sf.BorderSizePixel = 0
+		sf.Position = pos
+		sf.Size = size
+		sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+		sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		sf.ScrollBarThickness = 8
+		sf.ScrollBarImageColor3 = C.accent
+		sf.Parent = parent
+		local layout = Instance.new("UIListLayout", sf)
+		layout.Padding = UDim.new(0, 2)
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		return sf
+	end
+
+	local function addRow(parent, text, scr, color)
+		local row = Instance.new("TextButton")
+		row.BackgroundColor3 = C.panel
+		row.BorderSizePixel = 0
+		row.AutoButtonColor = false
+		row.TextXAlignment = Enum.TextXAlignment.Left
+		row.Font = Enum.Font.Code
+		row.TextSize = 12
+		row.TextColor3 = color or C.text
+		row.Text = " " .. tostring(text)
+		row.TextTruncate = Enum.TextTruncate.AtEnd
+		row.Size = UDim2.new(1, -8, 0, 24)
+		row.Parent = parent
+		row.MouseEnter:Connect(function() row.BackgroundColor3 = C.panel2 end)
+		row.MouseLeave:Connect(function() row.BackgroundColor3 = C.panel end)
+		row.MouseButton1Click:Connect(function()
+			if scr and scriptviewer_ref and typeof(scr) == "Instance" then
+				pcall(function() scriptviewer_ref.ViewScript(scr) end)
+			end
+		end)
+		row.MouseButton2Click:Connect(function()
+			if setclipboard then
+				local textToCopy = scr and typeof(scr) == "Instance" and pathOf(scr) or row.Text
+				pcall(setclipboard, textToCopy)
+			end
+		end)
+		return row
+	end
+
+	local function addSection(parent, title)
+		local lbl = Instance.new("TextLabel")
+		lbl.BackgroundTransparency = 1
+		lbl.TextColor3 = C.accent
+		lbl.Font = Enum.Font.SourceSansBold
+		lbl.TextSize = 14
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Size = UDim2.new(1, -8, 0, 20)
+		lbl.Text = title
+		lbl.Parent = parent
+		return lbl
+	end
+
+	local function showTab(name)
+		activeTab = name
+		for key, frame in pairs(tabFrames) do
+			frame.Visible = (key == name)
+		end
+	end
+
+	tools.Init = function()
+		window = lib_ref.Window.new()
+		window:SetTitle("Bash Tools")
+		window:Resize(680, 460)
+		tools.Window = window
+		content = window.GuiElems.Content
+
+		local toolbar = Instance.new("Frame")
+		toolbar.BackgroundColor3 = Color3.fromRGB(24, 10, 10)
+		toolbar.BorderSizePixel = 0
+		toolbar.Size = UDim2.new(1, 0, 0, 24)
+		toolbar.Parent = content
+
+		local tabNames = { "Search", "Decompile", "AI Fix", "Memory", "Players" }
+		for i, name in ipairs(tabNames) do
+			tabFrames[name] = Instance.new("Frame")
+			tabFrames[name].BackgroundTransparency = 1
+			tabFrames[name].Size = UDim2.new(1, 0, 1, -24)
+			tabFrames[name].Position = UDim2.new(0, 0, 0, 24)
+			tabFrames[name].Visible = false
+			tabFrames[name].Parent = content
+			makeButton(toolbar, name, UDim2.new(0, 2 + (i - 1) * 84, 0, 3), UDim2.new(0, 80, 0, 18), function()
+				showTab(name)
+			end)
+		end
+		makeButton(toolbar, "Save All (All-In-One)", UDim2.new(1, -156, 0, 3), UDim2.new(0, 152, 0, 18), function()
+			statusText.Text = "Saving with HyperSaveInstance..."
+			task.spawn(function()
+				local ok, err = triggerHyperSave()
+				statusText.Text = ok and "HyperSaveInstance save started/finished" or ("Save failed: " .. tostring(err))
+			end)
+		end)
+
+		statusText = Instance.new("TextLabel")
+		statusText.BackgroundTransparency = 1
+		statusText.TextColor3 = C.muted
+		statusText.Font = Enum.Font.Code
+		statusText.TextSize = 12
+		statusText.TextXAlignment = Enum.TextXAlignment.Left
+		statusText.Position = UDim2.new(0, 0, 1, -18)
+		statusText.Size = UDim2.new(1, -8, 0, 18)
+		statusText.Text = "Ready"
+		statusText.Parent = content
+
+		-- Search tab
+		do
+			local tab = tabFrames.Search
+			local box = makeInput(tab, "Search all scripts (Ctrl+right-click row copies path, click opens)", UDim2.new(0, 4, 0, 4), UDim2.new(1, -94, 0, 22))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 30), UDim2.new(1, -8, 1, -32))
+			local searching = false
+			makeButton(tab, "Search", UDim2.new(1, -86, 0, 4), UDim2.new(0, 82, 0, 22), function()
+				if searching then return end
+				local kw = string.lower(box.Text)
+				if #kw < 2 then statusText.Text = "Enter at least 2 characters" return end
+				searching = true
+				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				task.spawn(function()
+					local scripts = collectScripts()
+					local hits = 0
+					for i, scr in ipairs(scripts) do
+						if hits >= 250 then break end
+						local src = decompileAny(scr, false)
+						if type(src) == "string" then
+							local lower = string.lower(src)
+							local pos = string.find(lower, kw, 1, true)
+							if pos then
+								hits += 1
+								local snip = src:sub(math.max(1, pos - 40), pos + #kw + 80):gsub("\n", " ")
+								addRow(results, pathOf(scr) .. "  ::  " .. snip, scr, C.accent)
+							end
+						end
+						if i % 8 == 0 then
+							statusText.Text = "Searching... " .. i .. "/" .. #scripts .. "  hits=" .. hits
+							task.wait()
+						end
+					end
+					statusText.Text = "Search complete: " .. hits .. " hit(s) / " .. #scripts .. " scripts"
+					searching = false
+				end)
+			end)
+		end
+
+		-- Decompile queue tab
+		do
+			local tab = tabFrames.Decompile
+			local status = makeLabel(tab, "Decompile all scripts locally + remote (lua.expert) fallback and save to bashdex/dumps", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			local running = false
+			makeButton(tab, "Decompile All", UDim2.new(0, 4, 0, 26), UDim2.new(0, 110, 0, 22), function()
+				if running then return end
+				running = true
+				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				task.spawn(function()
+					if makefolder and not (isfolder and isfolder("bashdex/dumps")) then pcall(makefolder, "bashdex") pcall(makefolder, "bashdex/dumps") end
+					local scripts = collectScripts()
+					local okCount, failCount = 0, 0
+					local index = {}
+					for i, scr in ipairs(scripts) do
+						local src = decompileAny(scr, true)
+						local failed = not src or src:find("^%-%- Failed") ~= nil
+						if failed then
+							failCount += 1
+						else
+							okCount += 1
+							local file = "bashdex/dumps/" .. sanitize(pathOf(scr)) .. ".txt"
+							if writefile then pcall(writefile, file, "-- " .. pathOf(scr) .. "\n\n" .. src) end
+							index[#index + 1] = { path = pathOf(scr), file = file, bytes = #src, status = "ok" }
+						end
+						addRow(results, (failed and "[FAIL] " or "[OK] ") .. pathOf(scr) .. "  (" .. tostring(src and #src or 0) .. " bytes)", scr, failed and C.bad or C.good)
+						statusText.Text = "Decompiling " .. i .. "/" .. #scripts .. "  ok=" .. okCount .. " fail=" .. failCount
+						if i % 3 == 0 then task.wait() end
+					end
+					if writefile and service_ref then
+						local okJ, js = pcall(service_ref.HttpService.JSONEncode, service_ref.HttpService, { generatedAt = os.time(), scripts = index })
+						if okJ then pcall(writefile, "bashdex/dumps/_index.json", js) end
+					end
+					statusText.Text = "Decompile complete: ok=" .. okCount .. " fail=" .. failCount
+					running = false
+				end)
+			end)
+			makeButton(tab, "Clear List", UDim2.new(0, 120, 0, 26), UDim2.new(0, 90, 0, 22), function()
+				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+			end)
+		end
+
+		-- AI Fix tab
+		do
+			local tab = tabFrames["AI Fix"]
+			local desc = makeLabel(tab, "Scan failed/server scripts, infer purpose, dump bytecode string clues, or run HyperSaveInstance AI Fix", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			local scanning = false
+			makeButton(tab, "Scan AI Fix", UDim2.new(0, 4, 0, 26), UDim2.new(0, 110, 0, 22), function()
+				if scanning then return end
+				scanning = true
+				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				task.spawn(function()
+					local scripts = collectScripts()
+					local issues = 0
+					for i, scr in ipairs(scripts) do
+						local src = decompileAny(scr, false)
+						local failed = not src or src:find("^%-%- Failed") ~= nil or #src < 4
+						local isServer = false
+						if scr.ClassName == "Script" and scr.RunContext ~= Enum.RunContext.Client then isServer = true end
+						if failed or isServer then
+							issues += 1
+							local purpose = inferPurpose(scr.Name)
+							local clues = {}
+							if env_ref.getscriptbytecode then
+								local okB, bc = pcall(env_ref.getscriptbytecode, scr)
+								if okB and type(bc) == "string" and bc ~= "" then
+									local strs = extractStrings(bc)
+									for j = 1, math.min(#strs, 6) do clues[#clues + 1] = strs[j] end
+								end
+							end
+							local text = "[" .. (isServer and "SERVER" or "FAIL") .. "] " .. pathOf(scr) .. " | purpose=" .. purpose
+							if #clues > 0 then text = text .. " | strings=" .. table.concat(clues, ", ") end
+							addRow(results, text, scr, isServer and C.accent or C.bad)
+						end
+						if i % 8 == 0 then
+							statusText.Text = "AI Fix scan " .. i .. "/" .. #scripts .. " issues=" .. issues
+							task.wait()
+						end
+					end
+					statusText.Text = "AI Fix scan complete: " .. issues .. " script(s) need recovery"
+					scanning = false
+				end)
+			end)
+			makeButton(tab, "Run AI Fix Save", UDim2.new(0, 120, 0, 26), UDim2.new(0, 130, 0, 22), function()
+				statusText.Text = "Starting HyperSaveInstance All-In-One + AI Fix Mode..."
+				task.spawn(function()
+					local ok, err = triggerHyperSave({ AIFixMode = true })
+					statusText.Text = ok and "AI Fix save started/finished" or ("Save failed: " .. tostring(err))
+				end)
+			end)
+		end
+
+		-- Memory tab
+		do
+			local tab = tabFrames.Memory
+			local reportLines = {}
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			makeLabel(tab, "GC / closures / nil-instance scanner", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			local function scanGC()
+				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				reportLines = {}
+				local gc = getgc or get_gc_objects
+				if type(gc) ~= "function" then
+					statusText.Text = "getgc not supported by executor"
+					return
+				end
+				local ok, objs = pcall(gc, true)
+				if not ok or type(objs) ~= "table" then
+					ok, objs = pcall(gc)
+				end
+				if not ok or type(objs) ~= "table" then
+					statusText.Text = "getgc failed"
+					return
+				end
+				local fnCount, tabCount, threadCount, shown = 0, 0, 0, 0
+				local getuv
+				if type(getupvalues) == "function" then getuv = getupvalues
+				elseif debug and type(debug.getupvalues) == "function" then getuv = debug.getupvalues end
+				for _, obj in objs do
+					local t = typeof(obj)
+					if t == "function" then
+						fnCount += 1
+						if shown < 180 then
+							local src, line
+							local okInfo, packed = pcall(function()
+								if debug and type(debug.info) == "function" then
+									return table.pack(debug.info(obj, "sl"))
+								end
+								return table.pack(nil, nil)
+							end)
+							if okInfo and type(packed) == "table" then src = packed[1] line = packed[2] end
+							local uvNames = {}
+							if getuv then
+								local okU, uvs = pcall(getuv, obj)
+								if okU and type(uvs) == "table" then
+									local n = 0
+									for k, v in pairs(uvs) do
+										n += 1
+										if n > 8 then break end
+										uvNames[#uvNames + 1] = tostring(k) .. ":" .. typeof(v)
+									end
+								end
+							end
+							local lineText = "fn " .. tostring(src or "?") .. ":" .. tostring(line or "?") .. "  upvalues=[" .. table.concat(uvNames, ", ") .. "]"
+							addRow(results, lineText, nil, C.text)
+							reportLines[#reportLines + 1] = lineText
+							shown += 1
+						end
+					elseif t == "table" then tabCount += 1
+					elseif t == "thread" then threadCount += 1 end
+				end
+				local nilCount = 0
+				local nilf = getnilinstances or get_nil_instances
+				if nilf then local okN, nils = pcall(nilf); if okN and type(nils) == "table" then nilCount = #nils end end
+				statusText.Text = "GC objects: functions=" .. fnCount .. " tables=" .. tabCount .. " threads=" .. threadCount .. " nilInstances=" .. nilCount
+				table.insert(reportLines, 1, statusText.Text)
+			end
+			makeButton(tab, "Scan GC", UDim2.new(0, 4, 0, 26), UDim2.new(0, 90, 0, 22), scanGC)
+			makeButton(tab, "Copy Report", UDim2.new(0, 98, 0, 26), UDim2.new(0, 100, 0, 22), function()
+				if setclipboard then setclipboard(table.concat(reportLines, "\n")) end
+				statusText.Text = "Copied GC report"
+			end)
+		end
+
+		-- Players / World tab
+		do
+			local tab = tabFrames.Players
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			makeLabel(tab, "Players, remotes, hidden object scanner, plugin list", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			local function clear()
+				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+			end
+			makeButton(tab, "Refresh Players", UDim2.new(0, 4, 0, 26), UDim2.new(0, 105, 0, 22), function()
+				clear()
+				local lp = plr_ref or service_ref.Players.LocalPlayer
+				local players = service_ref.Players:GetPlayers()
+				for _, p in ipairs(players) do
+					local char = p.Character
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local row = Instance.new("Frame")
+					row.BackgroundColor3 = C.panel
+					row.BorderSizePixel = 0
+					row.Size = UDim2.new(1, -8, 0, 26)
+					row.Parent = results
+					local lbl = makeLabel(row, p.Name .. " (id " .. p.UserId .. ")  team=" .. tostring(p.Team and p.Team.Name or "-") .. "  hp=" .. tostring(hum and math.floor(hum.Health) or "?") .. "  pos=" .. tostring(hrp and tostring(hrp.Position) or "?"), UDim2.new(0, 4, 0, 0), UDim2.new(1, -130, 1, 0))
+					lbl.TextColor3 = C.text
+					makeButton(row, "TP", UDim2.new(1, -122, 0, 3), UDim2.new(0, 50, 0, 20), function()
+						local myChar = lp and lp.Character
+						local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+						if myHrp and hrp then myHrp.CFrame = hrp.CFrame end
+					end)
+					makeButton(row, "Copy", UDim2.new(1, -68, 0, 3), UDim2.new(0, 64, 0, 20), function()
+						if setclipboard then setclipboard(pathOf(p)) end
+					end)
+				end
+				statusText.Text = "Players: " .. #players
+			end)
+			makeButton(tab, "Scan World", UDim2.new(0, 112, 0, 26), UDim2.new(0, 100, 0, 22), function()
+				clear()
+				local counts = { RemoteEvent = 0, RemoteFunction = 0, UnreliableRemoteEvent = 0, LuaSourceContainer = 0, Script = 0, LocalScript = 0, ModuleScript = 0 }
+				local remotes = {}
+				local scripts = collectScripts()
+				counts.LuaSourceContainer = #scripts
+				for _, s in scripts do counts[s.ClassName] = (counts[s.ClassName] or 0) + 1 end
+				for _, d in ipairs(game:GetDescendants()) do
+					if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") or d:IsA("BindableEvent") or d:IsA("BindableFunction") then
+						counts[d.ClassName] = (counts[d.ClassName] or 0) + 1
+						remotes[#remotes + 1] = d
+					end
+				end
+				local attrCount, tagCount = 0, 0
+				local cs = service_ref.CollectionService
+				for _, inst in ipairs(game:GetDescendants()) do
+					local okA, attrs = pcall(function() return inst:GetAttributes() end)
+					if okA and type(attrs) == "table" then attrCount += 1 end
+					if cs then local okT, tags = pcall(cs.GetTags, cs, inst); if okT and type(tags)=="table" and #tags>0 then tagCount += 1 end end
+				end
+				local summary = string.format("Scripts=%d (S=%d L=%d M=%d) Remotes=%d Attributes=%d Tagged=%d", counts.LuaSourceContainer, counts.Script or 0, counts.LocalScript or 0, counts.ModuleScript or 0, #remotes, attrCount, tagCount)
+				addRow(results, summary, nil, C.good)
+				for _, r in ipairs(remotes) do
+					addRow(results, "[" .. r.ClassName .. "] " .. pathOf(r), r, C.accent)
+				end
+				statusText.Text = summary
+			end)
+			makeButton(tab, "List Plugins", UDim2.new(0, 216, 0, 26), UDim2.new(0, 100, 0, 22), function()
+				clear()
+				if listfiles then
+					local files = listfiles("bashdex/plugins") or {}
+					for _, f in ipairs(files) do addRow(results, tostring(f), nil, C.text) end
+					statusText.Text = "Plugin files: " .. #files
+				else
+					statusText.Text = "listfiles not supported"
+				end
+			end)
+		end
+
+		showTab("Search")
+	end
+
+	return tools
+end
+
+return {
+	InitDeps = initDeps,
+	InitAfterMain = initAfterMain,
+	Main = main,
+	PluginData = plugin_data,
+}
+]==]
+
+local function loadBashDexPlugins()
+	if not writefile or not isfolder then return end
+	if not isfolder("bashdex") then makefolder("bashdex") end
+	if not isfolder("bashdex/plugins") then makefolder("bashdex/plugins") end
+	writefile("bashdex/plugins/RemoteSpy.lua", plugin_src)
+	writefile("bashdex/plugins/BashTools.lua", bash_tools_src)
+end
+
+loadBashDexPlugins()
+
+-- If this was the first run, the plugin files were written after Main.Init; reload once so plugins appear.
+if Main and Main.Plugins and Main.Reinit then
+	local hasTools = false
+	for _, p in ipairs(Main.Plugins) do
+		if p.PluginData and (p.PluginData.Name == "BashTools" or p.PluginData.Name == "RemoteSpy") then
+			hasTools = true
+			break
+		end
+	end
+	if not hasTools and pcall then
+		task.spawn(function()
+			task.wait(0.2)
+			pcall(Main.Reinit)
+		end)
+	end
+end
 
 -- Adonis related 
 local function InitAdonisBypass()

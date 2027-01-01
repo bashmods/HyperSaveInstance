@@ -101,6 +101,17 @@ All-In-One / 1:1 automatically enable:
 - Decompiler prefers the executor's built-in decompiler, then falls back to ByteFall, and allows viewing/recovering server scripts where the executor supports it.
 - Settings/plugins/cache live in `bashdex/` (`BashDexSettings.json`, `bashdex/plugins/`).
 
+### BashDex Pentesting Tools (bundled plugins)
+- **Remote Spy** (`bashdex/plugins/RemoteSpy.lua`) — intercepts outgoing/incoming RemoteEvent/RemoteFunction/BindableEvent/BindableFunction calls, filterable log, copy all, pause/stop, restores namecall hook on stop, dark red/black UI.
+- **Bash Tools** (`bashdex/plugins/BashTools.lua`) — multi-tab red/black toolkit:
+  - **Search** — global script search across game/nil/loaded-module scripts, opens result in Notepad, right-click copies path
+  - **Decompile** — batch decompiles every script with local + lua.expert remote fallback, writes `bashdex/dumps/*.txt` and `_index.json`
+  - **AI Fix** — scans failed/server scripts, infers purpose, extracts bytecode string clues, one-click All-In-One + AI Fix save
+  - **Memory** — GC function/table/thread scanner with source/lines/upvalue types, copy report
+  - **Players** — player list with teleport/copy, remote and attributes/tags world scan, plugin file list
+  - Toolbar **Save All (All-In-One)** button triggers HyperSaveInstance directly from BashDex
+- **Explorer context tools** — Save to File (HyperSaveInstance), Block/Unblock Remote, Save Script/Bytecode, Dump Functions, Teleport To, View Script, Fire ClickDetector/ProximityPrompt/TouchTransmitter, Refresh/Hide Nil Instances
+
 ## Usage
 ```lua
 local hsiPrepass = loadstring(game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/prepass.luau", true))()

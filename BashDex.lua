@@ -16210,12 +16210,20 @@ local function main()
 		if not active or paused then return end
  
 		local entry = {
-			time   = os.date("%H:%M:%S"),
-			dir    = dir,
-			path   = inst_path(inst),
-			class  = inst.ClassName,
-			method = method,
-			args   = args_str(raw_args),
+			time     = os.date("%H:%M:%S"),
+			dir      = dir,
+			path     = inst_path(inst),
+			class    = inst.ClassName,
+			method   = method,
+			args     = args_str(raw_args),
+			inst     = inst,
+			rawArgs  = raw_args,
+			argTypes = (function()
+				local types = {}
+				local n = raw_args.n or #raw_args
+				for i = 1, n do types[i] = typeof(raw_args[i]) end
+				return types
+			end)(),
 		}
  
 		logs[#logs + 1] = entry
@@ -16318,6 +16326,84 @@ local function main()
 		setmetatable(seen, { __mode = "k" })
 	end
  
+	local function buildSchema()
+		local schema = {}
+		for _, e in ipairs(logs) do
+			local key = e.dir .. " " .. e.path .. ":" .. e.method
+			local s = schema[key]
+			if not s then
+				s = {
+					path = e.path,
+					className = e.class,
+					method = e.method,
+					direction = e.dir,
+					calls = 0,
+					argTypes = {},
+					samples = {},
+				}
+				schema[key] = s
+			end
+			s.calls += 1
+			local sig = table.concat(e.argTypes or {}, ",")
+			s.argTypes[sig] = (s.argTypes[sig] or 0) + 1
+			if #s.samples < 5 then
+				s.samples[#s.samples + 1] = e.args
+			end
+		end
+		return schema
+	end
+
+	local function ensureBashDexFolder()
+		if makefolder and isfolder and not isfolder("bashdex") then pcall(makefolder, "bashdex") end
+	end
+
+	local function saveLogs()
+		if not writefile then return false, "writefile unsupported" end
+		ensureBashDexFolder()
+		local out = {}
+		for i, e in ipairs(logs) do
+			out[i] = {
+				time = e.time,
+				direction = e.dir,
+				path = e.path,
+				className = e.class,
+				method = e.method,
+				args = e.args,
+				argTypes = e.argTypes,
+			}
+		end
+		local ok, js = pcall(function() return game:GetService("HttpService"):JSONEncode(out) end)
+		if not ok then return false, js end
+		local okW, err = pcall(writefile, "bashdex/remote_spy_log.json", js)
+		return okW, err
+	end
+
+	local function saveSchema()
+		if not writefile then return false, "writefile unsupported" end
+		ensureBashDexFolder()
+		local schema = buildSchema()
+		local ok, js = pcall(function() return game:GetService("HttpService"):JSONEncode(schema) end)
+		if not ok then return false, js end
+		local okW, err = pcall(writefile, "bashdex/remote_spy_schema.json", js)
+		return okW, err
+	end
+
+	local function replayLast()
+		if not active then return false, "spy is not active" end
+		for i = #logs, 1, -1 do
+			local e = logs[i]
+			if e.dir == "out" and e.inst and e.method then
+				local fn = e.inst[e.method]
+				if type(fn) == "function" then
+					local args = e.rawArgs or { n = 0 }
+					local ok, err = pcall(fn, e.inst, table.unpack(args, 1, args.n or #args))
+					return ok, err
+				end
+			end
+		end
+		return false, "no outgoing call to replay"
+	end
+
 	local function make_btn(parent, text, x, w)
 		local btn = Instance.new("TextButton")
 		btn.BackgroundColor3 = Color3.fromRGB(52, 18, 18)
@@ -16353,6 +16439,9 @@ local function main()
 		local clear_btn = make_btn(toolbar, "clear",   118, 42)
 		local pause_btn = make_btn(toolbar, "pause",   164, 42)
 		local copy_btn  = make_btn(toolbar, "copy all",210, 58)
+		local schema_btn = make_btn(toolbar, "schema", 272, 50)
+		local save_btn = make_btn(toolbar, "save", 326, 44)
+		local replay_btn = make_btn(toolbar, "replay", 374, 48)
  
 		status_label = Instance.new("TextLabel")
 		status_label.BackgroundTransparency = 1
@@ -16360,8 +16449,8 @@ local function main()
 		status_label.TextSize   = 12
 		status_label.TextColor3 = Color3.fromRGB(190, 120, 120)
 		status_label.TextXAlignment = Enum.TextXAlignment.Right
-		status_label.Size       = UDim2.new(1, -274, 1, 0)
-		status_label.Position   = UDim2.new(0, 272, 0, 0)
+		status_label.Size       = UDim2.new(1, -432, 1, 0)
+		status_label.Position   = UDim2.new(0, 430, 0, 0)
 		status_label.Text       = "0 logs"
 		status_label.Parent     = toolbar
  
@@ -16457,6 +16546,43 @@ local function main()
 			end
 			setclipboard(table.concat(lines, "\n"))
 		end)
+
+		schema_btn.MouseButton1Click:Connect(function()
+			local schema = buildSchema()
+			local lines = {}
+			for key, s in pairs(schema) do
+				local types = {}
+				for sig, count in pairs(s.argTypes) do
+					types[#types + 1] = (sig ~= "" and sig or "(no args)") .. " x" .. count
+				end
+				lines[#lines + 1] = string.format("%s | calls=%d | types=%s | sample=%s",
+					key, s.calls, table.concat(types, " ; "), tostring(s.samples[1] or ""))
+			end
+			table.sort(lines)
+			if setclipboard then setclipboard(table.concat(lines, "\n")) end
+			local ok = saveSchema()
+			status_label.Text = ok and ("schema saved (" .. #lines .. ")") or "schema save failed"
+		end)
+
+		save_btn.MouseButton1Click:Connect(function()
+			local ok, err = saveLogs()
+			local ok2 = saveSchema()
+			status_label.Text = (ok and ok2) and "saved log + schema" or ("save failed: " .. tostring(err))
+		end)
+
+		replay_btn.MouseButton1Click:Connect(function()
+			local ok, err = replayLast()
+			status_label.Text = ok and "replayed last outgoing call" or ("replay failed: " .. tostring(err))
+		end)
+
+		local function updateToolbarStatus()
+			status_label.Text = #logs .. " logs"
+		end
+		updateToolbarStatus()
+
+		if getgenv and type(getgenv().BashDexRegisterHook) == "function" then
+			pcall(getgenv().BashDexRegisterHook, "RemoteSpy", "Remote call logger (start/stop)", start, stop)
+		end
  
 		window.OnActivate:Connect(function()
 			if scroll_v then
@@ -16527,6 +16653,14 @@ end
 
 local function sanitize(name)
 	return (tostring(name):gsub("[^%w_%-%.]", "_"):sub(1, 110))
+end
+
+local function joinList(list, sep, limit)
+	local parts = {}
+	for i = 1, math.min(#list, limit or #list) do
+		parts[i] = tostring(list[i])
+	end
+	return table.concat(parts, sep)
 end
 
 local function collectScripts()
@@ -16625,6 +16759,47 @@ local function base64Encode(data)
 	return table.concat(out)
 end
 
+local function hashString(s)
+	local h = 2166136261
+	for i = 1, #s do
+		h = bit32 and bit32.bxor(h, string.byte(s, i)) or (h + string.byte(s, i)) % 4294967296
+		h = (h * 16777619) % 4294967296
+	end
+	return string.format("%08x", h)
+end
+
+local cachePath = "hyper_cache/bashdex_script_cache.json"
+local scriptCache
+local function loadCache()
+	if scriptCache then return scriptCache end
+	scriptCache = {}
+	if readfile and isfile and isfile(cachePath) then
+		local ok, raw = pcall(readfile, cachePath)
+		if ok and type(raw) == "string" and raw ~= "" then
+			local okD, data = pcall(function() return service_ref.HttpService:JSONDecode(raw) end)
+			if okD and type(data) == "table" then scriptCache = data end
+		end
+	end
+	return scriptCache
+end
+local function saveCache()
+	if not (writefile and scriptCache) then return end
+	pcall(function()
+		local ok, js = pcall(function() return service_ref.HttpService:JSONEncode(scriptCache) end)
+		if ok then
+			if makefolder and isfolder and not isfolder("hyper_cache") then makefolder("hyper_cache") end
+			writefile(cachePath, js)
+		end
+	end)
+end
+local function bytecodeHash(scr)
+	if env_ref.getscriptbytecode then
+		local ok, bc = pcall(env_ref.getscriptbytecode, scr)
+		if ok and type(bc) == "string" and bc ~= "" then return hashString(bc) end
+	end
+	return nil
+end
+
 local function remoteDecompile(scr)
 	if not (env_ref.request and env_ref.getscriptbytecode) then return nil end
 	local ok, bc = pcall(env_ref.getscriptbytecode, scr)
@@ -16653,6 +16828,13 @@ local function remoteDecompile(scr)
 end
 
 local function decompileAny(scr, useRemote)
+	local cache = loadCache()
+	local key = pathOf(scr)
+	local bHash = bytecodeHash(scr)
+	local cached = cache[key]
+	if cached and type(cached.source) == "string" and cached.source ~= "" and (not bHash or cached.hash == bHash) then
+		return cached.source
+	end
 	local src
 	if env_ref.decompile then
 		local ok, result = pcall(env_ref.decompile, scr)
@@ -16661,9 +16843,36 @@ local function decompileAny(scr, useRemote)
 	local failed = not src or src:find("^%-%- Failed") ~= nil or src:find("^%-%- Unable") ~= nil or src:find("^%-%- Your Executor") ~= nil
 	if failed and useRemote then
 		local okR, rem = pcall(remoteDecompile, scr)
-		if okR and type(rem) == "string" and rem ~= "" then src = rem end
+		if okR and type(rem) == "string" and rem ~= "" then
+			src = rem
+			failed = false
+		end
+	end
+	if src and not failed then
+		cache[key] = { hash = bHash, source = src, bytes = #src, time = os.time() }
 	end
 	return src
+end
+
+local function hooksRegistry()
+	if not getgenv then return {} end
+	local g = getgenv()
+	if type(g.BashDexHooks) ~= "table" then g.BashDexHooks = {} end
+	return g.BashDexHooks
+end
+
+if getgenv and not getgenv().BashDexRegisterHook then
+	getgenv().BashDexRegisterHook = function(name, description, enableFn, disableFn)
+		local hooks = hooksRegistry()
+		hooks[#hooks + 1] = {
+			name = name,
+			description = description or "",
+			enabled = disableFn == nil,
+			enable = enableFn,
+			disable = disableFn,
+		}
+		return #hooks
+	end
 end
 
 local function triggerHyperSave(extra)
@@ -16712,7 +16921,6 @@ local function main()
 	tools.PluginData = plugin_data
 
 	local window, content, statusText
-	local tabs = {}
 	local tabFrames = {}
 	local activeTab
 
@@ -16723,7 +16931,7 @@ local function main()
 		btn.BorderSizePixel = 1
 		btn.TextColor3 = C.text
 		btn.Font = Enum.Font.SourceSansSemibold
-		btn.TextSize = 13
+		btn.TextSize = 12
 		btn.Text = text
 		btn.AutoButtonColor = false
 		btn.Position = pos
@@ -16789,6 +16997,12 @@ local function main()
 		return sf
 	end
 
+	local function clearScroll(sf)
+		for _, c in ipairs(sf:GetChildren()) do
+			if c:IsA("TextButton") or c:IsA("Frame") then c:Destroy() end
+		end
+	end
+
 	local function addRow(parent, text, scr, color)
 		local row = Instance.new("TextButton")
 		row.BackgroundColor3 = C.panel
@@ -16818,19 +17032,6 @@ local function main()
 		return row
 	end
 
-	local function addSection(parent, title)
-		local lbl = Instance.new("TextLabel")
-		lbl.BackgroundTransparency = 1
-		lbl.TextColor3 = C.accent
-		lbl.Font = Enum.Font.SourceSansBold
-		lbl.TextSize = 14
-		lbl.TextXAlignment = Enum.TextXAlignment.Left
-		lbl.Size = UDim2.new(1, -8, 0, 20)
-		lbl.Text = title
-		lbl.Parent = parent
-		return lbl
-	end
-
 	local function showTab(name)
 		activeTab = name
 		for key, frame in pairs(tabFrames) do
@@ -16841,34 +17042,94 @@ local function main()
 	tools.Init = function()
 		window = lib_ref.Window.new()
 		window:SetTitle("Bash Tools")
-		window:Resize(680, 460)
+		window:Resize(820, 520)
 		tools.Window = window
 		content = window.GuiElems.Content
 
 		local toolbar = Instance.new("Frame")
 		toolbar.BackgroundColor3 = Color3.fromRGB(24, 10, 10)
 		toolbar.BorderSizePixel = 0
-		toolbar.Size = UDim2.new(1, 0, 0, 24)
+		toolbar.Size = UDim2.new(1, 0, 0, 46)
 		toolbar.Parent = content
 
-		local tabNames = { "Search", "Decompile", "AI Fix", "Memory", "Players" }
+		local tabNames = { "Search", "Decompile", "AI Fix", "Graph", "Results", "Diff", "Memory", "Caps", "Hooks", "Players" }
 		for i, name in ipairs(tabNames) do
 			tabFrames[name] = Instance.new("Frame")
 			tabFrames[name].BackgroundTransparency = 1
-			tabFrames[name].Size = UDim2.new(1, 0, 1, -24)
-			tabFrames[name].Position = UDim2.new(0, 0, 0, 24)
+			tabFrames[name].Size = UDim2.new(1, 0, 1, -46)
+			tabFrames[name].Position = UDim2.new(0, 0, 0, 46)
 			tabFrames[name].Visible = false
 			tabFrames[name].Parent = content
-			makeButton(toolbar, name, UDim2.new(0, 2 + (i - 1) * 84, 0, 3), UDim2.new(0, 80, 0, 18), function()
+			makeButton(toolbar, name, UDim2.new(0, 2 + (i - 1) * 64, 0, 3), UDim2.new(0, 62, 0, 18), function()
 				showTab(name)
 			end)
 		end
-		makeButton(toolbar, "Save All (All-In-One)", UDim2.new(1, -156, 0, 3), UDim2.new(0, 152, 0, 18), function()
+
+		makeButton(toolbar, "Save All (All-In-One)", UDim2.new(0, 4, 0, 24), UDim2.new(0, 150, 0, 18), function()
 			statusText.Text = "Saving with HyperSaveInstance..."
 			task.spawn(function()
 				local ok, err = triggerHyperSave()
 				statusText.Text = ok and "HyperSaveInstance save started/finished" or ("Save failed: " .. tostring(err))
 			end)
+		end)
+
+		local function runFullInvestigation()
+			statusText.Text = "Full 1:1 investigation: starting save + security scan..."
+			task.spawn(function()
+				local ok, err = triggerHyperSave({ AIFixMode = true })
+				if not ok then
+					statusText.Text = "Full investigation save failed: " .. tostring(err)
+					return
+				end
+				local patterns = {
+					{ "Remotes", { "FireServer", "InvokeServer", "RemoteEvent", "RemoteFunction" } },
+					{ "DataStore", { "DataStoreService", "GetDataStore", "SetAsync", "UpdateAsync" } },
+					{ "HttpService", { "HttpService", "HttpGet", "HttpPost", "GetAsync", "PostAsync" } },
+					{ "DynamicExec", { "loadstring", "getfenv", "setfenv", "require" } },
+					{ "Obfuscation", { "string.char", "debug.", "coroutine.wrap", "bit32" } },
+					{ "Admin", { "admin", "ban", "kick", "anti", "detect", "whitelist" } },
+					{ "Assets", { "rbxassetid://" } },
+					{ "Prompts", { "ProximityPrompt", "ClickDetector", "TouchTransmitter" } },
+				}
+				local scripts = collectScripts()
+				local matches = {}
+				local seenCounts = {}
+				for i, scr in ipairs(scripts) do
+					local src = decompileAny(scr, false)
+					if type(src) == "string" then
+						for _, p in patterns do
+							for _, kw in p[2] do
+								if string.find(src, kw, 1, true) then
+									seenCounts[p[1]] = (seenCounts[p[1]] or 0) + 1
+									if #matches < 400 then
+										matches[#matches + 1] = { script = pathOf(scr), category = p[1], keyword = kw, purpose = inferPurpose(scr.Name) }
+									end
+								end
+							end
+						end
+					end
+					if i % 10 == 0 then task.wait() end
+				end
+				local report = {
+					generatedAt = os.time(),
+					placeId = game.PlaceId,
+					scriptCount = #scripts,
+					categoryCounts = seenCounts,
+					matches = matches,
+				}
+				if writefile and service_ref then
+					pcall(function()
+						if makefolder and isfolder and not isfolder("bashdex") then makefolder("bashdex") end
+						local okJ, js = pcall(function() return service_ref.HttpService:JSONEncode(report) end)
+						if okJ then writefile("bashdex/investigation_report.json", js) end
+					end)
+				end
+				statusText.Text = "Full investigation complete: " .. #scripts .. " scripts scanned, " .. #matches .. " matches -> bashdex/investigation_report.json"
+			end)
+		end
+		makeButton(toolbar, "Full 1:1 Investigation", UDim2.new(0, 160, 0, 24), UDim2.new(0, 170, 0, 18), runFullInvestigation)
+		makeButton(toolbar, "Load Results", UDim2.new(0, 336, 0, 24), UDim2.new(0, 100, 0, 18), function()
+			showTab("Results")
 		end)
 
 		statusText = Instance.new("TextLabel")
@@ -16885,20 +17146,21 @@ local function main()
 		-- Search tab
 		do
 			local tab = tabFrames.Search
-			local box = makeInput(tab, "Search all scripts (Ctrl+right-click row copies path, click opens)", UDim2.new(0, 4, 0, 4), UDim2.new(1, -94, 0, 22))
-			local results = makeScroll(tab, UDim2.new(0, 4, 0, 30), UDim2.new(1, -8, 1, -32))
+			local box = makeInput(tab, "Search all scripts (click = open, right-click = copy path)", UDim2.new(0, 4, 0, 4), UDim2.new(1, -94, 0, 22))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 52), UDim2.new(1, -8, 1, -54))
 			local searching = false
-			makeButton(tab, "Search", UDim2.new(1, -86, 0, 4), UDim2.new(0, 82, 0, 22), function()
+
+			local function runSearch()
 				if searching then return end
 				local kw = string.lower(box.Text)
 				if #kw < 2 then statusText.Text = "Enter at least 2 characters" return end
 				searching = true
-				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				clearScroll(results)
 				task.spawn(function()
 					local scripts = collectScripts()
 					local hits = 0
 					for i, scr in ipairs(scripts) do
-						if hits >= 250 then break end
+						if hits >= 300 then break end
 						local src = decompileAny(scr, false)
 						if type(src) == "string" then
 							local lower = string.lower(src)
@@ -16914,73 +17176,101 @@ local function main()
 							task.wait()
 						end
 					end
+					saveCache()
 					statusText.Text = "Search complete: " .. hits .. " hit(s) / " .. #scripts .. " scripts"
 					searching = false
 				end)
-			end)
+			end
+
+			makeButton(tab, "Search", UDim2.new(1, -86, 0, 4), UDim2.new(0, 82, 0, 22), runSearch)
+			makeLabel(tab, "Presets:", UDim2.new(0, 4, 0, 29), UDim2.new(0, 54, 0, 18))
+			local presets = {
+				{ "Remotes", "FireServer" },
+				{ "DataStore", "DataStoreService" },
+				{ "Http", "HttpService" },
+				{ "Exec", "loadstring" },
+				{ "Obf", "string.char" },
+				{ "Admin", "admin" },
+				{ "Assets", "rbxassetid://" },
+				{ "Prompts", "ProximityPrompt" },
+			}
+			for i, preset in ipairs(presets) do
+				makeButton(tab, preset[1], UDim2.new(0, 58 + (i - 1) * 62, 0, 29), UDim2.new(0, 60, 0, 18), function()
+					box.Text = preset[2]
+					runSearch()
+				end)
+			end
 		end
 
 		-- Decompile queue tab
 		do
 			local tab = tabFrames.Decompile
-			local status = makeLabel(tab, "Decompile all scripts locally + remote (lua.expert) fallback and save to bashdex/dumps", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			makeLabel(tab, "Decompile all scripts locally + lua.expert fallback -> bashdex/dumps", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
 			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
 			local running = false
 			makeButton(tab, "Decompile All", UDim2.new(0, 4, 0, 26), UDim2.new(0, 110, 0, 22), function()
 				if running then return end
 				running = true
-				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				clearScroll(results)
 				task.spawn(function()
-					if makefolder and not (isfolder and isfolder("bashdex/dumps")) then pcall(makefolder, "bashdex") pcall(makefolder, "bashdex/dumps") end
+					if makefolder and isfolder and not isfolder("bashdex/dumps") then pcall(makefolder, "bashdex") pcall(makefolder, "bashdex/dumps") end
 					local scripts = collectScripts()
-					local okCount, failCount = 0, 0
+					local okCount, failCount, cached = 0, 0, 0
 					local index = {}
 					for i, scr in ipairs(scripts) do
+						local key = pathOf(scr)
+						local before = loadCache()[key]
 						local src = decompileAny(scr, true)
 						local failed = not src or src:find("^%-%- Failed") ~= nil
 						if failed then
 							failCount += 1
 						else
 							okCount += 1
-							local file = "bashdex/dumps/" .. sanitize(pathOf(scr)) .. ".txt"
-							if writefile then pcall(writefile, file, "-- " .. pathOf(scr) .. "\n\n" .. src) end
-							index[#index + 1] = { path = pathOf(scr), file = file, bytes = #src, status = "ok" }
+							if before and before.source == src then cached += 1 end
+							local file = "bashdex/dumps/" .. sanitize(key) .. ".txt"
+							if writefile then pcall(writefile, file, "-- " .. key .. "\n\n" .. src) end
+							index[#index + 1] = { path = key, file = file, bytes = #src, status = "ok" }
 						end
-						addRow(results, (failed and "[FAIL] " or "[OK] ") .. pathOf(scr) .. "  (" .. tostring(src and #src or 0) .. " bytes)", scr, failed and C.bad or C.good)
-						statusText.Text = "Decompiling " .. i .. "/" .. #scripts .. "  ok=" .. okCount .. " fail=" .. failCount
+						addRow(results, (failed and "[FAIL] " or "[OK] ") .. key .. "  (" .. tostring(src and #src or 0) .. " bytes)", scr, failed and C.bad or C.good)
+						statusText.Text = "Decompiling " .. i .. "/" .. #scripts .. "  ok=" .. okCount .. " fail=" .. failCount .. " cached=" .. cached
 						if i % 3 == 0 then task.wait() end
 					end
+					saveCache()
 					if writefile and service_ref then
 						local okJ, js = pcall(service_ref.HttpService.JSONEncode, service_ref.HttpService, { generatedAt = os.time(), scripts = index })
 						if okJ then pcall(writefile, "bashdex/dumps/_index.json", js) end
 					end
-					statusText.Text = "Decompile complete: ok=" .. okCount .. " fail=" .. failCount
+					statusText.Text = "Decompile complete: ok=" .. okCount .. " fail=" .. failCount .. " cached=" .. cached
 					running = false
 				end)
 			end)
 			makeButton(tab, "Clear List", UDim2.new(0, 120, 0, 26), UDim2.new(0, 90, 0, 22), function()
-				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				clearScroll(results)
+			end)
+			makeButton(tab, "Clear Cache", UDim2.new(0, 216, 0, 26), UDim2.new(0, 90, 0, 22), function()
+				scriptCache = {}
+				saveCache()
+				statusText.Text = "Script cache cleared"
 			end)
 		end
 
 		-- AI Fix tab
 		do
 			local tab = tabFrames["AI Fix"]
-			local desc = makeLabel(tab, "Scan failed/server scripts, infer purpose, dump bytecode string clues, or run HyperSaveInstance AI Fix", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			makeLabel(tab, "Failed/server scripts, inferred purpose, bytecode string clues, AI Fix save", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
 			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
 			local scanning = false
 			makeButton(tab, "Scan AI Fix", UDim2.new(0, 4, 0, 26), UDim2.new(0, 110, 0, 22), function()
 				if scanning then return end
 				scanning = true
-				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				clearScroll(results)
 				task.spawn(function()
 					local scripts = collectScripts()
 					local issues = 0
 					for i, scr in ipairs(scripts) do
 						local src = decompileAny(scr, false)
 						local failed = not src or src:find("^%-%- Failed") ~= nil or #src < 4
-						local isServer = false
-						if scr.ClassName == "Script" and scr.RunContext ~= Enum.RunContext.Client then isServer = true end
+						local isServer = scr.ClassName == "Script" and scr.RunContext ~= Enum.RunContext.Client
 						if failed or isServer then
 							issues += 1
 							local purpose = inferPurpose(scr.Name)
@@ -17001,6 +17291,7 @@ local function main()
 							task.wait()
 						end
 					end
+					saveCache()
 					statusText.Text = "AI Fix scan complete: " .. issues .. " script(s) need recovery"
 					scanning = false
 				end)
@@ -17014,6 +17305,160 @@ local function main()
 			end)
 		end
 
+		-- Graph tab
+		do
+			local tab = tabFrames.Graph
+			local filter = makeInput(tab, "Filter script_graph.json (path/requires/remotes)", UDim2.new(0, 4, 0, 4), UDim2.new(1, -124, 0, 22))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 32), UDim2.new(1, -8, 1, -34))
+			local graphData
+			local function renderGraph()
+				clearScroll(results)
+				if type(graphData) ~= "table" then return end
+				local kw = string.lower(filter.Text)
+				local shown = 0
+				for _, item in ipairs(graphData.scripts or {}) do
+					local line = "[" .. tostring(item.status or "?") .. "] " .. tostring(item.path)
+						.. " | req=" .. joinList(item.requires or {}, ", ", 4)
+						.. " | svc=" .. joinList(item.services or {}, ", ", 4)
+						.. " | rem=" .. joinList(item.remotes or {}, ", ", 4)
+						.. " | child=" .. joinList(item.children or {}, ", ", 4)
+					if kw == "" or string.find(string.lower(line), kw, 1, true) then
+						shown += 1
+						if shown <= 500 then addRow(results, line, nil, item.status == "missing" and C.bad or C.accent) end
+					end
+				end
+				statusText.Text = "Graph: " .. shown .. " / " .. #(graphData.scripts or {}) .. " scripts"
+			end
+			local function loadGraph()
+				if not readfile then statusText.Text = "readfile unavailable" return end
+				local ok, raw = pcall(readfile, "script_graph.json")
+				if not ok or type(raw) ~= "string" then
+					statusText.Text = "script_graph.json not found. Run HyperSaveInstance All-In-One first."
+					return
+				end
+				local okD, data = pcall(function() return service_ref.HttpService:JSONDecode(raw) end)
+				if not okD or type(data) ~= "table" then statusText.Text = "Failed to parse script_graph.json" return end
+				graphData = data
+				renderGraph()
+			end
+			makeButton(tab, "Load Graph", UDim2.new(1, -116, 0, 4), UDim2.new(0, 112, 0, 22), loadGraph)
+			filter:GetPropertyChangedSignal("Text"):Connect(renderGraph)
+		end
+
+		-- Results tab
+		do
+			local tab = tabFrames.Results
+			local preview = Instance.new("TextBox")
+			preview.BackgroundColor3 = C.bg
+			preview.BorderColor3 = C.accent2
+			preview.BorderSizePixel = 1
+			preview.TextColor3 = C.text
+			preview.Font = Enum.Font.Code
+			preview.TextSize = 12
+			preview.TextXAlignment = Enum.TextXAlignment.Left
+			preview.TextYAlignment = Enum.TextYAlignment.Top
+			preview.ClearTextOnFocus = false
+			preview.MultiLine = true
+			preview.TextWrapped = false
+			preview.Position = UDim2.new(0, 4, 0, 54)
+			preview.Size = UDim2.new(1, -8, 1, -58)
+			preview.Text = "Select a saved result file above to inspect it."
+			preview.Parent = tab
+			local files = {
+				"save_verification.json",
+				"ai_summary.md",
+				"runtime_capture.json",
+				"script_graph.json",
+				"remote_schema.json",
+				"remote_spy_log.json",
+				"closures.json",
+				"assets_manifest.json",
+				"project_manifest.json",
+				"investigation_report.json",
+			}
+			for i, fname in ipairs(files) do
+				local col = (i - 1) % 5
+				local row = math.floor((i - 1) / 5)
+				makeButton(tab, (fname:gsub("%.json$", ""):gsub("%.md$", "")), UDim2.new(0, 4 + col * 130, 0, 4 + row * 24), UDim2.new(0, 126, 0, 20), function()
+					if not readfile then statusText.Text = "readfile unavailable" return end
+					local ok, raw = pcall(readfile, fname)
+					if not ok or type(raw) ~= "string" then
+						preview.Text = "File not found or unreadable: " .. fname
+						statusText.Text = "Missing " .. fname
+						return
+					end
+					if #raw > 120000 then raw = raw:sub(1, 120000) .. "\n\n... truncated ..." end
+					preview.Text = raw
+					statusText.Text = "Loaded " .. fname .. " (" .. #raw .. " chars)"
+				end)
+			end
+		end
+
+		-- Diff tab
+		do
+			local tab = tabFrames.Diff
+			local a = makeInput(tab, "File A path (JSON)", UDim2.new(0, 4, 0, 4), UDim2.new(0.5, -8, 0, 22))
+			local b = makeInput(tab, "File B path (JSON)", UDim2.new(0.5, 4, 0, 4), UDim2.new(0.5, -8, 0, 22))
+			a.Text = "save_verification.json"
+			b.Text = "runtime_capture.json"
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			local function flatten(tbl, prefix, out)
+				out = out or {}
+				prefix = prefix or ""
+				for k, v in pairs(tbl) do
+					local key = prefix == "" and tostring(k) or (prefix .. "." .. tostring(k))
+					if type(v) == "table" then
+						if next(v) == nil then
+							out[key] = "{}"
+						elseif #v > 0 and #v <= 30 and type(v[1]) ~= "table" then
+							out[key] = "[array:" .. #v .. "] " .. tostring(v)
+						else
+							flatten(v, key, out)
+						end
+					else
+						out[key] = tostring(v)
+					end
+				end
+				return out
+			end
+			makeButton(tab, "Compare JSON", UDim2.new(0, 4, 0, 28), UDim2.new(0, 120, 0, 20), function()
+				if not readfile then statusText.Text = "readfile unavailable" return end
+				local okA, rawA = pcall(readfile, a.Text)
+				local okB, rawB = pcall(readfile, b.Text)
+				clearScroll(results)
+				if not okA or not okB then
+					statusText.Text = "Could not read one of the files"
+					return
+				end
+				local okDA, dataA = pcall(function() return service_ref.HttpService:JSONDecode(rawA) end)
+				local okDB, dataB = pcall(function() return service_ref.HttpService:JSONDecode(rawB) end)
+				if not okDA or not okDB or type(dataA) ~= "table" or type(dataB) ~= "table" then
+					statusText.Text = "Both files must be valid JSON"
+					return
+				end
+				local flatA, flatB = flatten(dataA), flatten(dataB)
+				local keys, seen = {}, {}
+				for k in pairs(flatA) do if not seen[k] then seen[k] = true keys[#keys + 1] = k end end
+				for k in pairs(flatB) do if not seen[k] then seen[k] = true keys[#keys + 1] = k end end
+				table.sort(keys)
+				local added, removed, changed = 0, 0, 0
+				for _, k in ipairs(keys) do
+					local va, vb = flatA[k], flatB[k]
+					if va == nil then
+						added += 1
+						addRow(results, "+ " .. k .. " = " .. tostring(vb), nil, C.good)
+					elseif vb == nil then
+						removed += 1
+						addRow(results, "- " .. k .. " = " .. tostring(va), nil, C.bad)
+					elseif va ~= vb then
+						changed += 1
+						addRow(results, "~ " .. k .. " : " .. tostring(va) .. " -> " .. tostring(vb), nil, C.accent)
+					end
+				end
+				statusText.Text = "Diff complete: +" .. added .. " -" .. removed .. " ~" .. changed
+			end)
+		end
+
 		-- Memory tab
 		do
 			local tab = tabFrames.Memory
@@ -17021,7 +17466,7 @@ local function main()
 			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
 			makeLabel(tab, "GC / closures / nil-instance scanner", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
 			local function scanGC()
-				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				clearScroll(results)
 				reportLines = {}
 				local gc = getgc or get_gc_objects
 				if type(gc) ~= "function" then
@@ -17029,9 +17474,7 @@ local function main()
 					return
 				end
 				local ok, objs = pcall(gc, true)
-				if not ok or type(objs) ~= "table" then
-					ok, objs = pcall(gc)
-				end
+				if not ok or type(objs) ~= "table" then ok, objs = pcall(gc) end
 				if not ok or type(objs) ~= "table" then
 					statusText.Text = "getgc failed"
 					return
@@ -17086,16 +17529,102 @@ local function main()
 			end)
 		end
 
+		-- Capabilities tab
+		do
+			local tab = tabFrames.Caps
+			makeLabel(tab, "Executor / API capability panel", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			local caps = {
+				"getgenv", "getgc", "getreg", "getnilinstances", "getloadedmodules", "decompile",
+				"getscriptbytecode", "hookmetamethod", "hookfunction", "setclipboard", "writefile",
+				"readfile", "isfile", "isfolder", "makefolder", "listfiles", "delfile", "appendfile",
+				"request", "http_request", "identifyexecutor", "setfflag", "gethui", "protect_gui",
+				"firetouchinterest", "fireclickdetector", "fireproximityprompt", "filtergc",
+				"isfunctionhooked", "getupvalues", "getconstants", "getinfo", "base64encode",
+				"crypt", "loadstring", "islclosure", "checkcaller", "setthreadidentity",
+				"queue_on_teleport", "getcustomasset", "getrenv", "getsenv", "getloadedmodules",
+			}
+			local function checkGlobal(name)
+				local ok, v = pcall(function()
+					local env = getfenv and getfenv(0) or _G
+					return env[name]
+				end)
+				if ok and v ~= nil then return true end
+				return rawget(_G, name) ~= nil
+			end
+			makeButton(tab, "Scan Capabilities", UDim2.new(0, 4, 0, 26), UDim2.new(0, 130, 0, 22), function()
+				clearScroll(results)
+				local have, missing = 0, 0
+				for _, name in ipairs(caps) do
+					local present = checkGlobal(name)
+					if present then have += 1 else missing += 1 end
+					addRow(results, (present and "[+] " or "[X] ") .. name, nil, present and C.good or C.bad)
+				end
+				statusText.Text = "Capabilities: " .. have .. " available, " .. missing .. " missing"
+			end)
+		end
+
+		-- Hooks tab
+		do
+			local tab = tabFrames.Hooks
+			makeLabel(tab, "Hook manager (uses getgenv().BashDexHooks / BashDexRegisterHook)", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
+			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
+			local function refreshHooks()
+				clearScroll(results)
+				local hooks = hooksRegistry()
+				if #hooks == 0 then
+					addRow(results, "No hooks registered. Plugins can call getgenv().BashDexRegisterHook(...)", nil, C.muted)
+				end
+				for i, h in ipairs(hooks) do
+					local row = Instance.new("Frame")
+					row.BackgroundColor3 = C.panel
+					row.BorderSizePixel = 0
+					row.Size = UDim2.new(1, -8, 0, 26)
+					row.Parent = results
+					local lbl = Instance.new("TextLabel")
+					lbl.BackgroundTransparency = 1
+					lbl.TextColor3 = C.text
+					lbl.Font = Enum.Font.Code
+					lbl.TextSize = 12
+					lbl.TextXAlignment = Enum.TextXAlignment.Left
+					lbl.Position = UDim2.new(0, 4, 0, 0)
+					lbl.Size = UDim2.new(1, -130, 1, 0)
+					lbl.Text = tostring(h.name) .. " [" .. (h.enabled and "ON" or "OFF") .. "] - " .. tostring(h.description)
+					lbl.TextTruncate = Enum.TextTruncate.AtEnd
+					lbl.Parent = row
+					makeButton(row, h.enabled and "Disable" or "Enable", UDim2.new(1, -126, 0, 3), UDim2.new(0, 60, 0, 20), function()
+						if h.enabled then
+							if h.disable then pcall(h.disable) end
+							h.enabled = false
+						else
+							if h.enable then pcall(h.enable) end
+							h.enabled = true
+						end
+						refreshHooks()
+					end)
+					makeButton(row, "Remove", UDim2.new(1, -64, 0, 3), UDim2.new(0, 60, 0, 20), function()
+						table.remove(hooks, i)
+						refreshHooks()
+					end)
+				end
+				statusText.Text = "Hooks: " .. #hooks
+			end
+			makeButton(tab, "Refresh Hooks", UDim2.new(0, 4, 0, 26), UDim2.new(0, 110, 0, 22), refreshHooks)
+			makeButton(tab, "Disable All", UDim2.new(0, 120, 0, 26), UDim2.new(0, 100, 0, 22), function()
+				for _, h in ipairs(hooksRegistry()) do
+					if h.enabled and h.disable then pcall(h.disable) h.enabled = false end
+				end
+				refreshHooks()
+			end)
+		end
+
 		-- Players / World tab
 		do
 			local tab = tabFrames.Players
 			local results = makeScroll(tab, UDim2.new(0, 4, 0, 54), UDim2.new(1, -8, 1, -58))
 			makeLabel(tab, "Players, remotes, hidden object scanner, plugin list", UDim2.new(0, 4, 0, 4), UDim2.new(1, -8, 0, 20))
-			local function clear()
-				for _, c in ipairs(results:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
-			end
 			makeButton(tab, "Refresh Players", UDim2.new(0, 4, 0, 26), UDim2.new(0, 105, 0, 22), function()
-				clear()
+				clearScroll(results)
 				local lp = plr_ref or service_ref.Players.LocalPlayer
 				local players = service_ref.Players:GetPlayers()
 				for _, p in ipairs(players) do
@@ -17121,24 +17650,26 @@ local function main()
 				statusText.Text = "Players: " .. #players
 			end)
 			makeButton(tab, "Scan World", UDim2.new(0, 112, 0, 26), UDim2.new(0, 100, 0, 22), function()
-				clear()
+				clearScroll(results)
 				local counts = { RemoteEvent = 0, RemoteFunction = 0, UnreliableRemoteEvent = 0, LuaSourceContainer = 0, Script = 0, LocalScript = 0, ModuleScript = 0 }
 				local remotes = {}
 				local scripts = collectScripts()
 				counts.LuaSourceContainer = #scripts
 				for _, s in scripts do counts[s.ClassName] = (counts[s.ClassName] or 0) + 1 end
-				for _, d in ipairs(game:GetDescendants()) do
+				local desc = game:GetDescendants()
+				local attrCount, tagCount = 0, 0
+				local cs = service_ref.CollectionService
+				for _, d in ipairs(desc) do
 					if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") or d:IsA("BindableEvent") or d:IsA("BindableFunction") then
 						counts[d.ClassName] = (counts[d.ClassName] or 0) + 1
 						remotes[#remotes + 1] = d
 					end
-				end
-				local attrCount, tagCount = 0, 0
-				local cs = service_ref.CollectionService
-				for _, inst in ipairs(game:GetDescendants()) do
-					local okA, attrs = pcall(function() return inst:GetAttributes() end)
-					if okA and type(attrs) == "table" then attrCount += 1 end
-					if cs then local okT, tags = pcall(cs.GetTags, cs, inst); if okT and type(tags)=="table" and #tags>0 then tagCount += 1 end end
+					local okA, attrs = pcall(function() return d:GetAttributes() end)
+					if okA and type(attrs) == "table" and next(attrs) then attrCount += 1 end
+					if cs then
+						local okT, tags = pcall(cs.GetTags, cs, d)
+						if okT and type(tags) == "table" and #tags > 0 then tagCount += 1 end
+					end
 				end
 				local summary = string.format("Scripts=%d (S=%d L=%d M=%d) Remotes=%d Attributes=%d Tagged=%d", counts.LuaSourceContainer, counts.Script or 0, counts.LocalScript or 0, counts.ModuleScript or 0, #remotes, attrCount, tagCount)
 				addRow(results, summary, nil, C.good)
@@ -17148,7 +17679,7 @@ local function main()
 				statusText.Text = summary
 			end)
 			makeButton(tab, "List Plugins", UDim2.new(0, 216, 0, 26), UDim2.new(0, 100, 0, 22), function()
-				clear()
+				clearScroll(results)
 				if listfiles then
 					local files = listfiles("bashdex/plugins") or {}
 					for _, f in ipairs(files) do addRow(results, tostring(f), nil, C.text) end

@@ -102,14 +102,24 @@ All-In-One / 1:1 automatically enable:
 - Settings/plugins/cache live in `bashdex/` (`BashDexSettings.json`, `bashdex/plugins/`).
 
 ### BashDex Pentesting Tools (bundled plugins)
-- **Remote Spy** (`bashdex/plugins/RemoteSpy.lua`) — intercepts outgoing/incoming RemoteEvent/RemoteFunction/BindableEvent/BindableFunction calls, filterable log, copy all, pause/stop, restores namecall hook on stop, dark red/black UI.
-- **Bash Tools** (`bashdex/plugins/BashTools.lua`) — multi-tab red/black toolkit:
-  - **Search** — global script search across game/nil/loaded-module scripts, opens result in Notepad, right-click copies path
-  - **Decompile** — batch decompiles every script with local + lua.expert remote fallback, writes `bashdex/dumps/*.txt` and `_index.json`
+Sources live in `src/RemoteSpy.lua` and `src/BashTools.lua` and are embedded into `BashDex.lua` so they auto-write to `bashdex/plugins/` on launch.
+- **Remote Spy** (`bashdex/plugins/RemoteSpy.lua`) — intercepts outgoing/incoming RemoteEvent/RemoteFunction/BindableEvent/BindableFunction calls, filterable log, copy all, pause/stop, restores namecall hook on stop.
+  - **Schema** — per-remote/method call counts, argument type signatures, samples, saves `bashdex/remote_spy_schema.json`
+  - **Save** — dumps full log to `bashdex/remote_spy_log.json` plus schema
+  - **Replay** — re-fires the last outgoing remote call from the log
+  - Registers itself in the BashDex Hook Manager
+- **Bash Tools** (`bashdex/plugins/BashTools.lua`) — 10-tab red/black toolkit:
+  - **Search** — global script search across game/nil/loaded-module scripts with presets (Remotes, DataStore, Http, Exec, Obf, Admin, Assets, Prompts), click opens Notepad, right-click copies path
+  - **Decompile** — batch decompiles every script with local + lua.expert remote fallback, persistent cache at `hyper_cache/bashdex_script_cache.json`, writes `bashdex/dumps/*.txt` and `_index.json`
   - **AI Fix** — scans failed/server scripts, infers purpose, extracts bytecode string clues, one-click All-In-One + AI Fix save
+  - **Graph** — filterable viewer for HyperSaveInstance `script_graph.json` (requires/services/remotes/children/status)
+  - **Results** — built-in viewer for `save_verification.json`, `ai_summary.md`, `runtime_capture.json`, `script_graph.json`, `remote_schema.json`, `remote_spy_log.json`, `closures.json`, `assets_manifest.json`, `project_manifest.json`, `investigation_report.json`
+  - **Diff** — recursive JSON diff between two saved result files (added/removed/changed keys)
   - **Memory** — GC function/table/thread scanner with source/lines/upvalue types, copy report
+  - **Caps** — executor API capability panel (available vs missing globals)
+  - **Hooks** — hook manager UI reading `getgenv().BashDexHooks` / `BashDexRegisterHook`, enable/disable/remove hooks
   - **Players** — player list with teleport/copy, remote and attributes/tags world scan, plugin file list
-  - Toolbar **Save All (All-In-One)** button triggers HyperSaveInstance directly from BashDex
+  - Toolbar **Save All (All-In-One)**, **Full 1:1 Investigation** (save + categorized security scan -> `bashdex/investigation_report.json`), and **Load Results**
 - **Explorer context tools** — Save to File (HyperSaveInstance), Block/Unblock Remote, Save Script/Bytecode, Dump Functions, Teleport To, View Script, Fire ClickDetector/ProximityPrompt/TouchTransmitter, Refresh/Hide Nil Instances
 
 ## Usage

@@ -680,7 +680,7 @@ return function(Options, PrepassOptions)
         return
     end
 
-    local RepoURL = PrepassOptions.UssiRepoURL or "https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/"
+    local RepoURL = PrepassOptions.UssiRepoURL or "https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/"
     local ScriptName = PrepassOptions.UssiScript or "saveinstance"
     local ultimatesaveinstance = loadstring(game:HttpGet(RepoURL .. ScriptName .. ".luau", true), ScriptName)()
 

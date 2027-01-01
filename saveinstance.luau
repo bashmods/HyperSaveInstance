@@ -119,7 +119,7 @@ do
 
 	local finder
 	finder, global_container = loadstring(
-		game:HttpGet("https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/src/" .. filename .. ".luau", true),
+		game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/src/" .. filename .. ".luau", true),
 		filename
 	)()
 
@@ -207,7 +207,7 @@ end
 
 local CLIENT_VERSION = tonumber(string.match(FULL_VERSION, "%d+%.(%d+)")) or 9e9
 local __BREAK = "__BREAK" .. service.HttpService:GenerateGUID(false)
-local USSI_FOLDER = "ussi_cache/"
+local USSI_FOLDER = "hyper_cache/"
 
 pcall(function()
 	makefolder(USSI_FOLDER)
@@ -3840,7 +3840,8 @@ local function synsaveinstance(...)
 
 		-- ===== 10x Enhanced features =====
 		OneToOne = false, -- true (or mode = "1:1") = exhaustive save: enables every recovery feature (slower)
-		AIMode = false, -- true or { ApiKey = "...", Model = "...", Endpoint = "...", Provider = "openai"|"gemini" }
+		AIMode = false, -- true = built-in local heuristic AI (no API/key/network needed); or config table
+		AIUseExternal = false, -- true + ApiKey = also use an external AI provider for repair/summary
 		AIProvider = "openai",
 		AIEndpoint = "", -- empty = provider default
 		AIModel = "", -- empty = provider default
@@ -3879,7 +3880,7 @@ local function synsaveinstance(...)
 
 		Checkpoint = false, -- periodically save decompile/asset progress
 		Resume = false, -- load previous checkpoint for this place
-		CheckpointFile = "ussi_checkpoint.json",
+		CheckpointFile = "hyper_checkpoint.json",
 
 		IsolateLocalPlayer = false, --  #service.StarterGui:GetChildren() == 0
 		IsolateLocalPlayerCharacter = false,
@@ -4119,6 +4120,7 @@ local function synsaveinstance(...)
 			enable("RecoverScriptsFromAssets", true)
 			enable("ReadMe", true)
 			enable("RemoteDecompile", true)
+			enable("AIMode", true)
 			if
 				SaveInstanceOptions_valid.mode == nil
 				or rawMode == "1:1"
@@ -4148,6 +4150,8 @@ local function synsaveinstance(...)
 				fixfaileddecompiles = "AIFixFailedDecompiles",
 				summary = "AISummary",
 				summaryfile = "AISummaryFile",
+				useexternal = "AIUseExternal",
+				external = "AIUseExternal",
 			}
 			for k, v in cfg do
 				if type(k) == "string" then
@@ -4260,7 +4264,7 @@ local function synsaveinstance(...)
 	end
 	if debug_enabled then
 		if appendfile then pcall(writefile, "saveinstance-debug.txt", "") end -- fresh log each run
-		dbg("=== UltimateSaveInstance debug log ===")
+		dbg("=== HyperSaveInstance debug log ===")
 		dbg("executor:", EXECUTOR_NAME ~= "" and EXECUTOR_NAME or "Unknown", "| version:", FULL_VERSION)
 		dbg("place:", tostring(game.PlaceId), "| place version:", tostring(game.PlaceVersion))
 		dbg("caps: gethiddenproperty=" .. tostring(gethiddenproperty ~= nil)
@@ -4830,6 +4834,8 @@ local function synsaveinstance(...)
 		scriptsRecoveredFromAsset = 0,
 		scriptsRecoveredFromFreeModel = 0,
 		scriptsRecoveredByAI = 0,
+		scriptsAnalyzedByAI = 0,
+		obfuscatedScripts = 0,
 		scriptsRecoveredByRemote = 0,
 		scriptsServer = 0,
 		scriptsServerRecovered = 0,
@@ -4952,26 +4958,228 @@ local function synsaveinstance(...)
 		return nil
 	end
 
-	-- ===== AI Mode =====
+	-- ===== AI Mode (local heuristic engine + optional external provider) =====
 	local AIEnabled = OPTIONS.AIMode == true
+	local AIUseExternal = OPTIONS.AIUseExternal == true
 	local AIProvider = string.lower(tostring(OPTIONS.AIProvider or "openai"))
 	local AIRequestsUsed = 0
 	local AIWarned = false
+	local AIInventory = {}
+	local AIInventoryLimit = 600
+
+	local function joinFirst(list, sep, n)
+		local parts = {}
+		for i = 1, math.min(#list, n or #list) do
+			parts[i] = tostring(list[i])
+		end
+		return table.concat(parts, sep)
+	end
+	local function extractBytecodeStrings(bytecode)
+		local strings, seen = {}, {}
+		if type(bytecode) ~= "string" then
+			return strings
+		end
+		local buf = {}
+		local function flush()
+			if #buf >= 4 then
+				local s = table.concat(buf)
+				if not seen[s] then
+					seen[s] = true
+					strings[#strings + 1] = s
+				end
+			end
+			buf = {}
+		end
+		for i = 1, #bytecode do
+			local b = string.byte(bytecode, i)
+			if b >= 32 and b <= 126 then
+				buf[#buf + 1] = string.char(b)
+			else
+				flush()
+				if #strings >= 60 then
+					break
+				end
+			end
+		end
+		flush()
+		return strings
+	end
+	local AI_PURPOSE_RULES = {
+		{ "Combat/Weapons", { "weapon", "sword", "gun", "combat", "attack", "damage", "hitbox", "ability" } },
+		{ "Shop/Economy", { "shop", "store", "buy", "purchase", "cash", "coin", "gem", "currency", "price", "market" } },
+		{ "Data/Persistence", { "data", "save", "profile", "datastore", "leaderstat", "inventory", "load" } },
+		{ "UI/Interface", { "gui", "ui", "hud", "menu", "frame", "button", "screen", "notification", "dialog" } },
+		{ "Networking/Remotes", { "remote", "network", "server", "client", "replication", "event", "rpc" } },
+		{ "Player/Character", { "player", "character", "humanoid", "avatar", "respawn", "team", "chat" } },
+		{ "Pets/Units", { "pet", "unit", "mob", "npc", "enemy", "boss", "spawner" } },
+		{ "Quests/Progression", { "quest", "mission", "level", "xp", "rebirth", "prestige", "rank", "achievement" } },
+		{ "World/Environment", { "map", "world", "terrain", "zone", "teleport", "door", "portal", "lighting" } },
+		{ "Admin/Security", { "admin", "ban", "kick", "anti", "detect", "secure", "auth", "whitelist" } },
+		{ "Audio/Visual", { "sound", "music", "audio", "animation", "effect", "vfx", "camera", "tween" } },
+		{ "Configuration/Utilities", { "config", "settings", "util", "helper", "library", "module", "const", "enum" } },
+	}
+	local function inferScriptPurpose(name, fullName, className)
+		local hay = string.lower(tostring(name or "") .. " " .. tostring(fullName or ""))
+		for _, rule in AI_PURPOSE_RULES do
+			for _, kw in rule[2] do
+				if string.find(hay, kw, 1, true) then
+					return rule[1]
+				end
+			end
+		end
+		if className == "ModuleScript" then
+			return "Module/Library"
+		elseif className == "LocalScript" then
+			return "Client Logic"
+		elseif className == "Script" then
+			return "Server Logic"
+		end
+		return "General"
+	end
+	local function detectObfuscation(source)
+		if type(source) ~= "string" then
+			return false, {}
+		end
+		local hints = {}
+		local markers = {
+			{ "getfenv", "getfenv" },
+			{ "setfenv", "setfenv" },
+			{ "loadstring", "loadstring" },
+			{ "string.char", "string.char" },
+			{ "\\x", "hex escapes" },
+			{ "\\%d%d%d", "decimal escapes" },
+			{ "debug.", "debug library" },
+			{ "coroutine.wrap", "coroutine.wrap" },
+			{ "bit32", "bit32" },
+		}
+		for _, m in markers do
+			if string.find(source, m[2]) then
+				hints[#hints + 1] = m[1]
+			end
+		end
+		for line in string.gmatch(source, "[^\n]+") do
+			if #line > 2000 then
+				hints[#hints + 1] = "very long line"
+				break
+			end
+		end
+		return #hints > 0, hints
+	end
+	local function localAISuggestion(source, bytecode, reason)
+		local r = string.lower(tostring(reason or ""))
+		if string.find(r, "decompiler", 1, true) then
+			return "install a decompiler-capable executor, or enable RemoteDecompile / AIUseExternal"
+		end
+		if string.find(r, "timeout", 1, true) then
+			return "increase DecompileTimeout or save this script separately"
+		end
+		if source and detectObfuscation(source) then
+			return "script looks obfuscated; keep the bytecode dump and inspect string constants"
+		end
+		if bytecode and #bytecode > 0 then
+			return "use saved bytecode with a Luau decompiler; AI Mode listed string constants as clues"
+		end
+		return "source unavailable client-side; check SourceAssetId/free-model recovery or server files"
+	end
+	local function analyzeScriptLocally(script, source, bytecode, reason)
+		local okN, full = pcall(function()
+			return script:GetFullName()
+		end)
+		full = okN and full or tostring(script)
+		local lines = {
+			"AI Mode (local heuristic analysis)",
+			"Script: " .. full .. " (" .. tostring(script.ClassName) .. ")",
+			"Inferred purpose: " .. inferScriptPurpose(script.Name, full, script.ClassName),
+		}
+		if reason then
+			lines[#lines + 1] = "Failure reason: " .. tostring(reason)
+		end
+		if type(source) == "string" and #source > 0 then
+			local lineCount = select(2, string.gsub(source, "\n", "\n")) + 1
+			lines[#lines + 1] = "Source size: " .. #source .. " bytes, " .. lineCount .. " lines"
+			local obf, hints = detectObfuscation(source)
+			if obf then
+				lines[#lines + 1] = "Obfuscation indicators: " .. table.concat(hints, ", ")
+			end
+			local patterns = {}
+			local checks = {
+				{ "FireServer", ":FireServer" },
+				{ "InvokeServer", ":InvokeServer" },
+				{ "RemoteEvent", "RemoteEvent" },
+				{ "HttpService", "HttpService" },
+				{ "require", "require%(" },
+				{ "loadstring", "loadstring%(" },
+				{ "getfenv", "getfenv%(" },
+				{ "DataStore", "DataStore" },
+				{ "TweenService", "TweenService" },
+				{ "UserInputService", "UserInputService" },
+			}
+			for _, c in checks do
+				if string.find(source, c[2]) then
+					patterns[#patterns + 1] = c[1]
+				end
+			end
+			if #patterns > 0 then
+				lines[#lines + 1] = "Detected APIs: " .. table.concat(patterns, ", ")
+			end
+		end
+		if type(bytecode) == "string" and #bytecode > 0 then
+			local strings = extractBytecodeStrings(bytecode)
+			lines[#lines + 1] = "Bytecode size: " .. #bytecode .. " bytes"
+			if #strings > 0 then
+				lines[#lines + 1] = "Notable bytecode strings: " .. joinFirst(strings, ", ", 20)
+			end
+		end
+		lines[#lines + 1] = "Suggestion: " .. localAISuggestion(source, bytecode, reason)
+		return table.concat(lines, "\n")
+	end
+	local function recordAIScript(script, status, source, bytecode, reason)
+		if not AIEnabled or #AIInventory >= AIInventoryLimit then
+			return
+		end
+		local okN, full = pcall(function()
+			return script:GetFullName()
+		end)
+		local name = okN and full or tostring(script)
+		local obf = false
+		if type(source) == "string" and #source > 0 then
+			obf = detectObfuscation(source)
+			if obf then
+				SaveStats.obfuscatedScripts += 1
+			end
+		end
+		local strings
+		if status ~= "ok" and type(bytecode) == "string" and #bytecode > 0 then
+			strings = extractBytecodeStrings(bytecode)
+		end
+		AIInventory[#AIInventory + 1] = {
+			name = name,
+			className = script.ClassName,
+			status = status,
+			purpose = inferScriptPurpose(script.Name, name, script.ClassName),
+			obfuscated = obf,
+			strings = strings,
+			reason = reason,
+		}
+		if status == "ai_analysis" then
+			SaveStats.scriptsAnalyzedByAI += 1
+		end
+	end
 	local function aiCanUse()
-		if not AIEnabled then
+		if not (AIEnabled and AIUseExternal) then
 			return false
 		end
 		if not HttpRequest then
 			if not AIWarned then
 				AIWarned = true
-				warn("[USI AI] disabled: executor has no HTTP request function")
+				warn("[HyperSaveInstance AI] external AI disabled: executor has no HTTP request function")
 			end
 			return false
 		end
 		if not OPTIONS.AIApiKey or OPTIONS.AIApiKey == "" or OPTIONS.AIApiKey == false then
 			if not AIWarned then
 				AIWarned = true
-				warn('[USI AI] disabled: set AIMode = { ApiKey = "..." } or AIApiKey')
+				warn('[HyperSaveInstance AI] external AI disabled: set AIMode = { ApiKey = "...", UseExternal = true }')
 			end
 			return false
 		end
@@ -5070,7 +5278,7 @@ local function synsaveinstance(...)
 	end
 	local aiSourceCache = {}
 	local function aiRepairSource(script, bytecode, failedOutput)
-		if not AIEnabled or OPTIONS.AIFixFailedDecompiles == false then
+		if not (AIEnabled and AIUseExternal) or OPTIONS.AIFixFailedDecompiles == false then
 			return nil
 		end
 		if not aiCanUse() or not bytecode or bytecode == "" then
@@ -5112,46 +5320,119 @@ local function synsaveinstance(...)
 		end
 		return nil
 	end
+	local function localAISummary(ctx, savedFile)
+		local lines = {
+			"# HyperSaveInstance AI Summary",
+			"",
+			"- Place ID: " .. tostring(game.PlaceId),
+			"- Place version: " .. tostring(game.PlaceVersion),
+			"- Saved file: " .. tostring(savedFile),
+			"- Instances saved: " .. tostring(ctx and ctx.instCount or 0),
+			"- Output size: " .. tostring(totalsize) .. " bytes",
+			"",
+			"## Script recovery",
+			"- Total scripts: " .. tostring(SaveStats.scriptsTotal),
+			"- Decompiled/available: " .. tostring(SaveStats.scriptsDecompiled),
+			"- Failed/unavailable: " .. tostring(SaveStats.scriptsFailed),
+			"- Recovered by remote decompiler: " .. tostring(SaveStats.scriptsRecoveredByRemote),
+			"- Recovered from assets: " .. tostring(SaveStats.scriptsRecoveredFromAsset),
+			"- Recovered from free models: " .. tostring(SaveStats.scriptsRecoveredFromFreeModel),
+			"- Server scripts: " .. tostring(SaveStats.scriptsServer) .. " (recovered: " .. tostring(SaveStats.scriptsServerRecovered) .. ")",
+			"- AI analyzed: " .. tostring(SaveStats.scriptsAnalyzedByAI),
+			"- Obfuscated-looking scripts: " .. tostring(SaveStats.obfuscatedScripts),
+			"- Bytecode files saved: " .. tostring(SaveStats.bytecodeSaved),
+			"",
+			"## Assets",
+			"- Found: " .. tostring(SaveStats.assetsFound) .. ", downloaded: " .. tostring(SaveStats.assetsDownloaded) .. ", failed: " .. tostring(SaveStats.assetsFailed),
+			"",
+			"## Inferred script purposes",
+		}
+		local byPurpose = {}
+		local failed = {}
+		for _, item in AIInventory do
+			byPurpose[item.purpose] = (byPurpose[item.purpose] or 0) + 1
+			if item.status ~= "ok" and item.status ~= "empty" then
+				failed[#failed + 1] = item
+			end
+		end
+		local purposes = {}
+		for p in byPurpose do
+			purposes[#purposes + 1] = p
+		end
+		table.sort(purposes)
+		for _, p in purposes do
+			lines[#lines + 1] = "- " .. p .. ": " .. tostring(byPurpose[p])
+		end
+		lines[#lines + 1] = ""
+		if #failed > 0 then
+			lines[#lines + 1] = "## Needs attention"
+			for i = 1, math.min(#failed, 40) do
+				local it = failed[i]
+				local extra = ""
+				if it.strings and #it.strings > 0 then
+					extra = " — strings: " .. joinFirst(it.strings, ", ", 8)
+				end
+				lines[#lines + 1] = "- [" .. tostring(it.status) .. "] " .. it.className .. " `" .. it.name .. "` (" .. it.purpose .. ")" .. extra
+			end
+			lines[#lines + 1] = ""
+		end
+		if #AIInventory > 0 then
+			lines[#lines + 1] = "## Sample script list"
+			for i = 1, math.min(#AIInventory, 60) do
+				local it = AIInventory[i]
+				lines[#lines + 1] = "- " .. it.className .. " `" .. it.name .. "` — " .. it.purpose .. " (" .. tostring(it.status) .. ")"
+			end
+			lines[#lines + 1] = ""
+		end
+		if #SaveStats.errors > 0 then
+			lines[#lines + 1] = "## Errors"
+			for _, e in SaveStats.errors do
+				lines[#lines + 1] = "- " .. tostring(e)
+			end
+		end
+		return table.concat(lines, "\n")
+	end
 	local function runAISummary(ctx, savedFile)
 		if not (AIEnabled and OPTIONS.AISummary ~= false) then
 			return
 		end
-		if not aiCanUse() then
-			return
-		end
-		local scriptList = {}
-		local maxList = 80
-		if ctx and ctx.entries then
-			for inst in ctx.entries do
-				if typeof(inst) == "Instance" and inst:IsA("LuaSourceContainer") then
-					if #scriptList < maxList then
-						local okN, full = pcall(function()
-							return inst:GetFullName()
-						end)
-						scriptList[#scriptList + 1] = inst.ClassName .. " " .. (okN and full or inst.Name)
+		local report = localAISummary(ctx, savedFile)
+		if AIUseExternal and aiCanUse() then
+			local scriptList = {}
+			local maxList = 80
+			if ctx and ctx.entries then
+				for inst in ctx.entries do
+					if typeof(inst) == "Instance" and inst:IsA("LuaSourceContainer") then
+						if #scriptList < maxList then
+							local okN, full = pcall(function()
+								return inst:GetFullName()
+							end)
+							scriptList[#scriptList + 1] = inst.ClassName .. " " .. (okN and full or inst.Name)
+						end
 					end
 				end
 			end
+			local payload = {
+				placeId = game.PlaceId,
+				placeVersion = game.PlaceVersion,
+				savedFile = savedFile,
+				instanceCount = ctx and ctx.instCount or 0,
+				stats = SaveStats,
+				scripts = scriptList,
+			}
+			local prompt = "Analyze this Roblox SaveInstance result and write a concise markdown report: overview of the place, script inventory highlights, recovery issues (failed decompiles/server scripts/missing assets), and practical notes for opening the file in Roblox Studio. Do not invent facts beyond the data.\n\nDATA:\n"
+				.. (jsonEncodeSafe(payload) or "{}")
+			local answer = aiChat(
+				prompt,
+				"You are a Roblox reverse-engineering assistant. Be concise and accurate.",
+				1500
+			)
+			if type(answer) == "string" and answer ~= "" then
+				report = report .. "\n\n## External AI analysis\n\n" .. answer
+			end
 		end
-		local payload = {
-			placeId = game.PlaceId,
-			placeVersion = game.PlaceVersion,
-			savedFile = savedFile,
-			instanceCount = ctx and ctx.instCount or 0,
-			stats = SaveStats,
-			scripts = scriptList,
-		}
-		local prompt = "Analyze this Roblox SaveInstance result and write a concise markdown report: overview of the place, script inventory highlights, recovery issues (failed decompiles/server scripts/missing assets), and practical notes for opening the file in Roblox Studio. Do not invent facts beyond the data.\n\nDATA:\n"
-			.. (jsonEncodeSafe(payload) or "{}")
-		local answer = aiChat(
-			prompt,
-			"You are a Roblox reverse-engineering assistant. Be concise and accurate.",
-			1500
-		)
-		if type(answer) == "string" and answer ~= "" then
-			ensureFolder(folderOf(OPTIONS.AISummaryFile))
-			safeWriteFile(OPTIONS.AISummaryFile, answer)
-		end
+		ensureFolder(folderOf(OPTIONS.AISummaryFile))
+		safeWriteFile(OPTIONS.AISummaryFile, report)
 	end
 
 	-- ===== Remote decompile fallback (lua.expert v2) =====
@@ -5911,6 +6192,7 @@ local function synsaveinstance(...)
 			end
 
 			local output
+			local status = "ok"
 			if ok then
 				result = string.gsub(result, "\0", "\\0") -- ? Some decompilers sadly output \0 which prevents files from opening
 				output = result
@@ -5932,12 +6214,14 @@ local function synsaveinstance(...)
 						.. string.gsub(remote, "\0", "\\0")
 					SaveStats.scriptsRecoveredByRemote += 1
 					SaveStats.scriptsDecompiled += 1
+					status = "remote"
 				else
 					local fmSource = freeModelLookupSource(script)
 					if fmSource then
 						output = "-- Recovered from free model catalog match\n\n" .. fmSource
 						SaveStats.scriptsRecoveredFromFreeModel += 1
 						SaveStats.scriptsDecompiled += 1
+						status = "free_model"
 					else
 						local ai = aiRepairSource(script, bytecode, reason)
 						if type(ai) == "string" and ai ~= "" then
@@ -5945,13 +6229,25 @@ local function synsaveinstance(...)
 								.. string.gsub(ai, "\0", "\\0")
 							SaveStats.scriptsRecoveredByAI += 1
 							SaveStats.scriptsDecompiled += 1
+							status = "ai_external"
 						else
-							output = "--[[ Failed to decompile. Reason:\n" .. reason .. "\n]]"
 							SaveStats.scriptsFailed += 1
+							if AIEnabled then
+								output = "--[[ Failed to decompile. Reason:\n"
+									.. reason
+									.. "\n\n"
+									.. analyzeScriptLocally(script, nil, bytecode, reason)
+									.. "\n]]"
+								status = "ai_analysis"
+							else
+								output = "--[[ Failed to decompile. Reason:\n" .. reason .. "\n]]"
+								status = "failed"
+							end
 						end
 					end
 				end
 			end
+			recordAIScript(script, status, output, bytecode, status == "ok" and nil or tostring(result))
 
 			if ScriptCache and bytecode then
 				ldeccache[bytecode] = output -- ? Should we cache even if it timed out?
@@ -6091,13 +6387,15 @@ local function synsaveinstance(...)
 		if isServerScript then
 			SaveStats.scriptsTotal += 1
 			SaveStats.scriptsServer += 1
+			local serverBytecode
+			local serverStatus = "ok"
+			local serverReason
 			if recoveredSource then
 				value = recoveredSource
 				recoveredSource = nil -- Emitted as the executable source instead of a comment block
 				SaveStats.scriptsDecompiled += 1
 				SaveStats.scriptsServerRecovered += 1
 			else
-				local serverBytecode
 				if getbytecode then
 					local okB, bc = getbytecode(instance)
 					if okB and type(bc) == "string" and bc ~= "" then
@@ -6118,6 +6416,7 @@ local function synsaveinstance(...)
 						SaveStats.scriptsServerRecovered += 1
 						SaveStats.scriptsRecoveredByRemote += 1
 						SaveStats.scriptsDecompiled += 1
+						serverStatus = "remote"
 					else
 						local ai = aiRepairSource(instance, serverBytecode, "server script bytecode")
 						if type(ai) == "string" and ai ~= "" then
@@ -6125,9 +6424,19 @@ local function synsaveinstance(...)
 							SaveStats.scriptsServerRecovered += 1
 							SaveStats.scriptsRecoveredByAI += 1
 							SaveStats.scriptsDecompiled += 1
+							serverStatus = "ai_external"
 						else
-							value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled"
+							serverReason = "server script bytecode present but decompile failed"
 							SaveStats.scriptsFailed += 1
+							if AIEnabled then
+								value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled\n\n--[[ AI Mode analysis:\n"
+									.. analyzeScriptLocally(instance, nil, serverBytecode, serverReason)
+									.. "\n]]"
+								serverStatus = "ai_analysis"
+							else
+								value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled"
+								serverStatus = "failed"
+							end
 						end
 					end
 				else
@@ -6137,12 +6446,23 @@ local function synsaveinstance(...)
 						SaveStats.scriptsRecoveredFromFreeModel += 1
 						SaveStats.scriptsServerRecovered += 1
 						SaveStats.scriptsDecompiled += 1
+						serverStatus = "free_model"
 					else
-						value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
+						serverReason = "server script source not available client-side"
 						SaveStats.scriptsFailed += 1
+						if AIEnabled then
+							value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save\n\n--[[ AI Mode analysis:\n"
+								.. analyzeScriptLocally(instance, nil, nil, serverReason)
+								.. "\n]]"
+							serverStatus = "ai_analysis"
+						else
+							value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
+							serverStatus = "failed"
+						end
 					end
 				end
 			end
+			recordAIScript(instance, serverStatus, value, serverBytecode, serverReason)
 		else
 			value = ldecompile(instance)
 			if SaveBytecode then
@@ -6165,7 +6485,7 @@ local function synsaveinstance(...)
 			assetSourceBlock = "--[" .. eq .. "[\n" .. recoveredSource .. "\n]" .. eq .. "]\n\n"
 		end
 
-		value = "-- Saved by USI @ https://github.com/RiseBlox/UltimateSaveInstance\n\n"
+		value = "-- Saved by HyperSaveInstance @ https://github.com/bashmods/HyperSaveInstance\n\n"
 			.. (hasLinkedSource and "-- Original Source: https://assetdelivery.roblox.com/v1/asset/?" .. (linkedKey and string.find(
 				linkedKey,
 				"%a"
@@ -6960,7 +7280,7 @@ local function synsaveinstance(...)
 		local chunks = table.create(1)
 		local savebuffer, savebuffer_size = {}, 1
 		local header =
-			'<!-- Saved by USI @ https://github.com/RiseBlox/UltimateSaveInstance --><<roblox version="4">'
+			'<!-- Saved by HyperSaveInstance @ https://github.com/bashmods/HyperSaveInstance --><<roblox version="4">'
 		local refs = ctx.refs
 
 		local function ReturnProperty(tag, propertyName, value)
@@ -7182,7 +7502,7 @@ local function synsaveinstance(...)
 			end
 		end
 
-		savebuffer[savebuffer_size] = "</roblox><!-- Saved by USI @ https://github.com/RiseBlox/UltimateSaveInstance -->"
+		savebuffer[savebuffer_size] = "</roblox><!-- Saved by HyperSaveInstance @ https://github.com/bashmods/HyperSaveInstance -->"
 		savebuffer_size += 1
 		save_cache()
 		return chunks
@@ -7291,14 +7611,14 @@ local function synsaveinstance(...)
 
 			local helpText = [[
 		
-		Thank you for using USI @ https://github.com/RiseBlox/UltimateSaveInstance.
+		Thank you for using HyperSaveInstance @ https://github.com/bashmods/HyperSaveInstance.
 
 		ServerStorage, ServerScriptService and Server Scripts are IMPOSSIBLE to save because of FilteringEnabled.
 		(Enhanced modes attempt best-effort recovery via SourceAssetId, bytecode, free-model lookup and AI.)
 
 		Enhanced modes (OneToOne / AIMode / SaveAssets / SaveBytecodeFiles / RuntimeCapture / Verify)
 		write extra files next to the save: assets_manifest.json, bytecode_manifest.json,
-		runtime_capture.json, save_verification.json, ai_summary.md and ussi_checkpoint.json.
+		runtime_capture.json, save_verification.json, ai_summary.md and hyper_checkpoint.json.
 
 		Images, meshes, textures, sounds etc. failed to load or look invisible? Those assets are private. Try https://github.com/kartFr/Asset-Reuploader or similar.
 
@@ -7418,7 +7738,7 @@ local function synsaveinstance(...)
 
 				return table.concat({
 					"--[[\n",
-					"\t\tThank you for using USI @ https://github.com/RiseBlox/UltimateSaveInstance\n\n",
+					"\t\tThank you for using HyperSaveInstance @ https://github.com/bashmods/HyperSaveInstance\n\n",
 					recoveredNote,
 					ghpFailureHeader,
 					writerFailureHeader,
@@ -7916,7 +8236,7 @@ local function synsaveinstance(...)
 			missing[#missing + 1] = "UseUGCValidationService=false  ->  UGC fallback for hidden properties disabled"
 		end
 		if #missing > 0 then
-			warn("[UltimateSaveInstance] Executor '" .. (EXECUTOR_NAME ~= "" and EXECUTOR_NAME or "Unknown") .. "' — limited capabilities:")
+			warn("[HyperSaveInstance] Executor '" .. (EXECUTOR_NAME ~= "" and EXECUTOR_NAME or "Unknown") .. "' — limited capabilities:")
 			for _, m in missing do
 				warn("   - " .. m)
 				dbg("[caps] MISSING:", m)
@@ -8140,7 +8460,7 @@ local function synsaveinstance(...)
 			pcall(function()
 				local rbxcrypt_b64 = loadstring(
 					game:HttpGet(
-						"https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/src/Base64.luau",
+						"https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/src/Base64.luau",
 						true
 					),
 					"Base64"
@@ -8265,7 +8585,7 @@ local function synsaveinstance(...)
 			local llz4_compress
 			pcall(function()
 				local llz4 = loadstring(
-					game:HttpGet("https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/src/llz4.luau", true),
+					game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/src/llz4.luau", true),
 					"llz4"
 				)()
 				llz4_compress = llz4.compress

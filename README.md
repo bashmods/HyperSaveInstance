@@ -1,40 +1,53 @@
-# UltimateSaveInstance
+# HyperSaveInstance
 - The ultimate **SaveInstance** that correctly saves any games **the way they look**, including colors, decals, unions and terrain.
-- **10x Enhanced**: 1:1 exhaustive mode, AI Mode, asset downloading, standalone bytecode dumps, runtime state capture, best-effort server recovery, free-model lookup, verification report, and checkpoint/resume.
+- **10x Enhanced**: 1:1 exhaustive mode, built-in AI Mode, asset downloading, standalone bytecode dumps, runtime state capture, best-effort server recovery, free-model lookup, verification report, and checkpoint/resume.
 
 ## 10x Enhanced Usage
 
 ### 1:1 Exhaustive Mode
 ```lua
-local usi = loadstring(game:HttpGet("https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/saveinstance.luau", true))()
-usi({
+local hsi = loadstring(game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/saveinstance.luau", true))()
+hsi({
     mode = "1:1", -- or OneToOne = true
     -- everything below is enabled automatically unless you override it:
     -- Decompile, SaveBytecode, SaveBytecodeFiles, NilInstances, SaveAssets,
     -- RuntimeCapture, ServerRecovery, FreeModelLookup, Verify, Checkpoint,
-    -- RemoteDecompile, RecoverScriptsFromAssets, ReadMe
+    -- RemoteDecompile, AIMode, RecoverScriptsFromAssets, ReadMe
 })
 ```
 
-### AI Mode
+### AI Mode (built-in local engine)
+`AIMode = true` works out of the box with **no API key, no network, and no external AI**. It runs a local heuristic engine that:
+- classifies failed scripts and appends a useful analysis block (inferred purpose, obfuscation hints, bytecode string constants, recovery suggestion)
+- builds `ai_summary.md` with recovery stats, inferred script purposes, and scripts that need attention
+- flags obfuscated scripts and groups scripts by likely purpose
+
 ```lua
-usi({
+hsi({
+    mode = "1:1",
+    AIMode = true, -- local heuristic AI; no key needed
+    AISummary = true,
+})
+```
+
+Optional external AI (off by default) can also repair failed decompiles and add analysis to the summary:
+```lua
+hsi({
     mode = "1:1",
     AIMode = {
         Provider = "openai", -- "openai" (OpenAI-compatible) or "gemini"
         Endpoint = "https://api.openai.com/v1/chat/completions", -- optional
         Model = "gpt-4o-mini", -- optional
         ApiKey = "YOUR_KEY", -- never hardcoded; pass via Options
+        UseExternal = true, -- must be true to call an external provider
     },
     AIMaxRequests = 50,
-    AISummary = true,
 })
 ```
-AI Mode repairs failed decompilations from bytecode and writes `ai_summary.md`.
 
 ### Individual Features
 ```lua
-usi({
+hsi({
     SaveAssets = true,          -- downloads rbxassetid assets -> assets/ + assets_manifest.json
     AssetFolder = "assets",
     SaveBytecodeFiles = true,   -- raw .luac per script -> bytecode/ + bytecode_manifest.json
@@ -55,13 +68,13 @@ usi({
 - `runtime_capture.json`
 - `save_verification.json`
 - `ai_summary.md`
-- `ussi_checkpoint.json`
+- `hyper_checkpoint.json`
 
 ## Usage
 ```lua
-local usiprepass = loadstring(game:HttpGet("https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/prepass.luau", true))()
+local hsiPrepass = loadstring(game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/prepass.luau", true))()
 
-local Options = {} -- USI options, docs: https://github.com/RiseBlox/UltimateSaveInstance/wiki/Options-reference
+local Options = {} -- HyperSaveInstance options, see the section above
 
 local PrepassOptions = {
     RequestsPerMinute  = 480, -- lua.expert v2 limit is 500 requests per minute
@@ -72,11 +85,11 @@ local PrepassOptions = {
     CacheFolder        = "usiprepass_cache",
     CacheExpirySeconds = 7 * 24 * 60 * 60,
     Verbose            = true,
-    SkipPrepass        = false, -- skip cache warm-up, go straight to USI
-    SkipSaveInstance   = false, -- run only the prepass, don't call USI
+    SkipPrepass        = false, -- skip cache warm-up, go straight to HyperSaveInstance
+    SkipSaveInstance   = false, -- run only the prepass, don't call HyperSaveInstance
 }
 
-usiprepass(Options, PrepassOptions)
+hsiPrepass(Options, PrepassOptions)
 ```
 
 <details>
@@ -96,6 +109,7 @@ usiprepass(Options, PrepassOptions)
 </details>
 
 ## Credits
+- [bashmods](https://github.com/bashmods/HyperSaveInstance) - HyperSaveInstance
 - [phoriah](https://codeberg.org/phoriah/UniversalSynSaveInstance) - UniversalSynSaveInstance
 - [RealSlimShady2000](https://sirmemegithub.com/RealSlimShady2000/SaveInstance420Edition) - SaveInstance420Edition
 - [centerepic](https://gitlab.com/centerepic/ussiprepass) - SaveInstance Prepass

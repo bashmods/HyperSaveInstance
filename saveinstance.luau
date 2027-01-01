@@ -3839,8 +3839,9 @@ local function synsaveinstance(...)
 		Debug = false, -- true = write detailed diagnostic log to saveinstance-debug.txt
 
 		-- ===== 10x Enhanced features =====
+		AllInOne = false, -- true (or mode = "all") = enable every recovery/save feature except AI Fix Mode
 		OneToOne = false, -- true (or mode = "1:1") = exhaustive save: enables every recovery feature (slower)
-		AIMode = false, -- true = built-in local heuristic AI (no API/key/network needed); or config table
+		AIFixMode = false, -- AI Fix Mode (local heuristic analysis/summary). Off by default; NOT enabled by AllInOne/OneToOne unless true
 		AIUseExternal = false, -- true + ApiKey = also use an external AI provider for repair/summary
 		AIProvider = "openai",
 		AIEndpoint = "", -- empty = provider default
@@ -3874,6 +3875,7 @@ local function synsaveinstance(...)
 		ServerRecovery = false, -- best-effort recovery of server scripts (asset source, bytecode, free models)
 		FreeModelLookup = false, -- search Roblox catalog models by script name to recover missing scripts
 		FreeModelMaxLookups = 20,
+		SaveLoadedModules = false, -- also save scripts from getloadedmodules() that are not in the live tree
 
 		Verify = false, -- write save_verification.json report
 		VerificationFile = "save_verification.json",
@@ -3881,6 +3883,9 @@ local function synsaveinstance(...)
 		Checkpoint = false, -- periodically save decompile/asset progress
 		Resume = false, -- load previous checkpoint for this place
 		CheckpointFile = "hyper_checkpoint.json",
+
+		ScriptGraph = false, -- write script_graph.json (requires, remotes, services, asset refs per script)
+		ScriptGraphFile = "script_graph.json",
 
 		IsolateLocalPlayer = false, --  #service.StarterGui:GetChildren() == 0
 		IsolateLocalPlayerCharacter = false,
@@ -3945,7 +3950,9 @@ local function synsaveinstance(...)
 			ShowProgress = "ShowStatus",
 			StatusText = "ShowStatus",
 			timeout = "DecompileTimeout",
-			AI = "AIMode",
+			AI = "AIFixMode",
+			AIMode = "AIFixMode",
+			AllInOneMode = "AllInOne",
 			OneToOneMode = "OneToOne",
 			SaveServerScripts = "ServerRecovery",
 			RuntimeState = "RuntimeCapture",
@@ -4095,18 +4102,22 @@ local function synsaveinstance(...)
 	-- ===== Enhanced options normalization =====
 	do
 		local rawMode = type(OPTIONS.mode) == "string" and string.lower(OPTIONS.mode) or ""
+		local allInOne = OPTIONS.AllInOne == true
+			or rawMode == "all"
+			or rawMode == "allinone"
+			or rawMode == "all-in-one"
+			or rawMode == "all_in_one"
 		local oneToOne = OPTIONS.OneToOne == true
 			or rawMode == "1:1"
 			or rawMode == "1to1"
 			or rawMode == "onetoone"
 			or rawMode == "one-to-one"
-		if oneToOne then
-			OPTIONS.OneToOne = true
-			local function enable(name, value)
-				if SaveInstanceOptions_valid[name] == nil then
-					OPTIONS[name] = value
-				end
+		local function enable(name, value)
+			if SaveInstanceOptions_valid[name] == nil then
+				OPTIONS[name] = value
 			end
+		end
+		local function enableCoreRecoveryFeatures()
 			enable("Decompile", true)
 			enable("SaveBytecode", true)
 			enable("SaveBytecodeFiles", true)
@@ -4120,7 +4131,26 @@ local function synsaveinstance(...)
 			enable("RecoverScriptsFromAssets", true)
 			enable("ReadMe", true)
 			enable("RemoteDecompile", true)
-			enable("AIMode", true)
+			enable("ScriptGraph", true)
+			enable("SaveLoadedModules", true)
+		end
+		if allInOne then
+			OPTIONS.AllInOne = true
+			enableCoreRecoveryFeatures()
+			enable("DecompileTimeout", 30)
+			if
+				SaveInstanceOptions_valid.mode == nil
+				or rawMode == "all"
+				or rawMode == "allinone"
+				or rawMode == "all-in-one"
+				or rawMode == "all_in_one"
+			then
+				OPTIONS.mode = "full"
+			end
+		end
+		if oneToOne then
+			OPTIONS.OneToOne = true
+			enableCoreRecoveryFeatures()
 			if
 				SaveInstanceOptions_valid.mode == nil
 				or rawMode == "1:1"
@@ -4132,9 +4162,9 @@ local function synsaveinstance(...)
 			end
 		end
 
-		if type(OPTIONS.AIMode) == "table" then
-			local cfg = OPTIONS.AIMode
-			OPTIONS.AIMode = true
+		if type(OPTIONS.AIFixMode) == "table" then
+			local cfg = OPTIONS.AIFixMode
+			OPTIONS.AIFixMode = true
 			local cfgMap = {
 				apikey = "AIApiKey",
 				api_key = "AIApiKey",
@@ -4157,7 +4187,7 @@ local function synsaveinstance(...)
 				if type(k) == "string" then
 					local lk = string.lower(k)
 					local optName = cfgMap[lk] or OPTIONS_lowercase[lk]
-					if optName and optName ~= "AIMode" then
+					if optName and optName ~= "AIFixMode" then
 						OPTIONS[optName] = v
 					end
 				end
@@ -4958,8 +4988,8 @@ local function synsaveinstance(...)
 		return nil
 	end
 
-	-- ===== AI Mode (local heuristic engine + optional external provider) =====
-	local AIEnabled = OPTIONS.AIMode == true
+	-- ===== AI Fix Mode (local heuristic engine + optional external provider) =====
+	local AIEnabled = OPTIONS.AIFixMode == true
 	local AIUseExternal = OPTIONS.AIUseExternal == true
 	local AIProvider = string.lower(tostring(OPTIONS.AIProvider or "openai"))
 	local AIRequestsUsed = 0
@@ -5077,7 +5107,7 @@ local function synsaveinstance(...)
 			return "script looks obfuscated; keep the bytecode dump and inspect string constants"
 		end
 		if bytecode and #bytecode > 0 then
-			return "use saved bytecode with a Luau decompiler; AI Mode listed string constants as clues"
+			return "use saved bytecode with a Luau decompiler; AI Fix Mode listed string constants as clues"
 		end
 		return "source unavailable client-side; check SourceAssetId/free-model recovery or server files"
 	end
@@ -5087,7 +5117,7 @@ local function synsaveinstance(...)
 		end)
 		full = okN and full or tostring(script)
 		local lines = {
-			"AI Mode (local heuristic analysis)",
+			"AI Fix Mode (local heuristic analysis)",
 			"Script: " .. full .. " (" .. tostring(script.ClassName) .. ")",
 			"Inferred purpose: " .. inferScriptPurpose(script.Name, full, script.ClassName),
 		}
@@ -5179,7 +5209,7 @@ local function synsaveinstance(...)
 		if not OPTIONS.AIApiKey or OPTIONS.AIApiKey == "" or OPTIONS.AIApiKey == false then
 			if not AIWarned then
 				AIWarned = true
-				warn('[HyperSaveInstance AI] external AI disabled: set AIMode = { ApiKey = "...", UseExternal = true }')
+				warn('[HyperSaveInstance AI] external AI disabled: set AIFixMode = { ApiKey = "...", UseExternal = true }')
 			end
 			return false
 		end
@@ -5322,7 +5352,7 @@ local function synsaveinstance(...)
 	end
 	local function localAISummary(ctx, savedFile)
 		local lines = {
-			"# HyperSaveInstance AI Summary",
+			"# HyperSaveInstance AI Fix Summary",
 			"",
 			"- Place ID: " .. tostring(game.PlaceId),
 			"- Place version: " .. tostring(game.PlaceVersion),
@@ -5936,6 +5966,38 @@ local function synsaveinstance(...)
 			end
 		end
 		capture.instanceCount = count
+		local env = { services = {} }
+		pcall(function()
+			local Lighting = service.Lighting
+			env.clockTime = Lighting.ClockTime
+			env.geographicLatitude = Lighting.GeographicLatitude
+			env.brightness = Lighting.Brightness
+			env.ambient = tostring(Lighting.Ambient)
+			env.outdoorAmbient = tostring(Lighting.OutdoorAmbient)
+			env.fogEnd = Lighting.FogEnd
+			env.globalShadows = Lighting.GlobalShadows
+			env.technology = tostring(Lighting.Technology)
+		end)
+		pcall(function()
+			env.workspaceStreamingEnabled = workspace.StreamingEnabled
+			env.hasTerrain = workspace.Terrain ~= nil
+			env.gravity = workspace.Gravity
+			local cam = workspace.CurrentCamera
+			if cam then
+				env.cameraType = tostring(cam.CameraType)
+			end
+		end)
+		pcall(function()
+			env.respectFilteringEnabled = service.SoundService.RespectFilteringEnabled
+		end)
+		pcall(function()
+			for _, child in game:GetChildren() do
+				if child:IsA("Service") then
+					env.services[#env.services + 1] = child.ClassName
+				end
+			end
+		end)
+		capture.environment = env
 		local raw = jsonEncodeSafe(capture)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.RuntimeCaptureFile))
@@ -5948,14 +6010,21 @@ local function synsaveinstance(...)
 	-- ===== Free-model lookup for missing/server scripts =====
 	local freeModelCache = {}
 	local freeModelSearchCache = {}
+	local assetTreeCache = {}
 	local freeModelLookupsUsed = 0
 	local function loadAssetTree(assetId)
+		local key = tostring(assetId)
+		local cached = assetTreeCache[key]
+		if cached ~= nil then
+			return cached or nil
+		end
 		local ok, loaded = pcall(
 			service.InsertService.LoadLocalAsset,
 			service.InsertService,
-			"rbxassetid://" .. tostring(assetId)
+			"rbxassetid://" .. key
 		)
 		if not (ok and loaded) then
+			assetTreeCache[key] = false
 			return nil
 		end
 		local function build(inst)
@@ -5977,17 +6046,18 @@ local function synsaveinstance(...)
 		pcall(function()
 			loaded:Destroy()
 		end)
+		assetTreeCache[key] = tree or false
 		return tree
 	end
-	local function findScriptInTree(node, scriptName)
+	local function findScriptInTree(node, scriptName, className)
 		if not node then
 			return nil
 		end
-		if node.source and node.name == scriptName then
+		if node.source and node.name == scriptName and (not className or node.className == className) then
 			return node.source
 		end
 		for _, c in node.children do
-			local found = findScriptInTree(c, scriptName)
+			local found = findScriptInTree(c, scriptName, className)
 			if found then
 				return found
 			end
@@ -5999,7 +6069,7 @@ local function synsaveinstance(...)
 			return freeModelSearchCache[keyword]
 		end
 		freeModelSearchCache[keyword] = {}
-		if not HttpRequest then
+		if not HttpRequest or type(keyword) ~= "string" or #keyword < 3 then
 			return freeModelSearchCache[keyword]
 		end
 		local okUrl, encoded = pcall(function()
@@ -6042,24 +6112,49 @@ local function synsaveinstance(...)
 		if type(name) ~= "string" or #name < 3 then
 			return nil
 		end
-		local cached = freeModelCache[name]
+		local cacheKey = name
+		local cached = freeModelCache[cacheKey]
 		if cached ~= nil then
 			return cached or nil
 		end
 		freeModelLookupsUsed += 1
-		local ids = searchFreeModels(name)
-		local found
-		for _, id in ids do
-			local tree = loadAssetTree(id)
-			if tree then
-				found = findScriptInTree(tree, name)
-				if found then
-					break
+		local queries = { name }
+		local seenQueries = { [name] = true }
+		local function addQuery(q)
+			if type(q) == "string" then
+				q = string.gsub(q, "^%s+", "")
+				q = string.gsub(q, "%s+$", "")
+				if #q >= 3 and not seenQueries[q] and #queries < 4 then
+					seenQueries[q] = true
+					queries[#queries + 1] = q
 				end
 			end
-			task.wait(0.05)
 		end
-		freeModelCache[name] = found or false
+		local okP, parent = pcall(function()
+			return script.Parent
+		end)
+		if okP and parent then
+			addQuery(tostring(parent.Name) .. " " .. name)
+		end
+		addQuery(name .. " " .. tostring(script.ClassName))
+		local found
+		for _, query in queries do
+			local ids = searchFreeModels(query)
+			for i = 1, math.min(#ids, 6) do
+				local tree = loadAssetTree(ids[i])
+				if tree then
+					found = findScriptInTree(tree, name, script.ClassName) or findScriptInTree(tree, name)
+					if found then
+						break
+					end
+				end
+				task.wait(0.05)
+			end
+			if found then
+				break
+			end
+		end
+		freeModelCache[cacheKey] = found or false
 		return found
 	end
 
@@ -6078,8 +6173,9 @@ local function synsaveinstance(...)
 			classBucketCount = ctx and ctx.instTypeCount or 0,
 			stats = SaveStats,
 			featureFlags = {
+				AllInOne = OPTIONS.AllInOne == true,
 				OneToOne = OPTIONS.OneToOne == true,
-				AIMode = OPTIONS.AIMode == true,
+				AIFixMode = OPTIONS.AIFixMode == true,
 				SaveAssets = OPTIONS.SaveAssets == true,
 				SaveBytecodeFiles = OPTIONS.SaveBytecodeFiles == true,
 				RuntimeCapture = OPTIONS.RuntimeCapture == true,
@@ -6087,12 +6183,104 @@ local function synsaveinstance(...)
 				FreeModelLookup = OPTIONS.FreeModelLookup == true,
 				RemoteDecompile = OPTIONS.RemoteDecompile ~= false,
 				Checkpoint = CheckpointEnabled,
+				ScriptGraph = OPTIONS.ScriptGraph == true,
+				SaveLoadedModules = OPTIONS.SaveLoadedModules == true,
 			},
 		}
 		local raw = jsonEncodeSafe(report)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.VerificationFile))
 			safeWriteFile(OPTIONS.VerificationFile, raw)
+		end
+	end
+
+	-- ===== Script dependency graph =====
+	local ScriptGraphData = {}
+	local ScriptGraphLimit = 2500
+	local function scanSourceGraph(source)
+		local info = { requires = {}, services = {}, remotes = {}, children = {}, assetIds = {} }
+		if type(source) ~= "string" then
+			return info
+		end
+		local seenReq, seenSvc, seenRem, seenChild, seenAsset = {}, {}, {}, {}, {}
+		for expr in string.gmatch(source, "require%s*%(%s*([^%)%n]+)") do
+			expr = string.gsub(expr, "^%s+", "")
+			expr = string.gsub(expr, "%s+$", "")
+			if #expr > 0 and #expr < 120 and not seenReq[expr] and #info.requires < 30 then
+				seenReq[expr] = true
+				info.requires[#info.requires + 1] = expr
+			end
+		end
+		for svc in string.gmatch(source, "GetService%s*%(%s*[\"']([%w_]+)[\"']") do
+			if not seenSvc[svc] and #info.services < 30 then
+				seenSvc[svc] = true
+				info.services[#info.services + 1] = svc
+			end
+		end
+		for method in string.gmatch(source, "[:%.](FireServer|InvokeServer|FireAllClients|FireClient|InvokeClient|Fire)") do
+			if not seenRem[method] and #info.remotes < 30 then
+				seenRem[method] = true
+				info.remotes[#info.remotes + 1] = method
+			end
+		end
+		for _, child in string.gmatch(source, "(WaitForChild|FindFirstChild)%s*%(%s*[\"']([%w_%-%. ]+)[\"']") do
+			if not seenChild[child] and #info.children < 40 then
+				seenChild[child] = true
+				info.children[#info.children + 1] = child
+			end
+		end
+		for id in string.gmatch(source, "rbxassetid://(%d+)") do
+			if not seenAsset[id] and #info.assetIds < 40 then
+				seenAsset[id] = true
+				info.assetIds[#info.assetIds + 1] = tonumber(id)
+			end
+		end
+		return info
+	end
+	local function recordScriptGraph(script, source)
+		if not OPTIONS.ScriptGraph or #ScriptGraphData >= ScriptGraphLimit then
+			return
+		end
+		local okN, full = pcall(function()
+			return script:GetFullName()
+		end)
+		local info = scanSourceGraph(source)
+		local status = "ok"
+		if type(source) ~= "string" or source == "" then
+			status = "none"
+		elseif string.find(source, "Failed to decompile", 1, true) or string.find(source, "IMPOSSIBLE to save", 1, true) then
+			status = "missing"
+		elseif string.find(source, "Reconstructed by AI", 1, true) then
+			status = "ai_reconstructed"
+		elseif string.find(source, "Recovered", 1, true) then
+			status = "recovered"
+		end
+		ScriptGraphData[#ScriptGraphData + 1] = {
+			path = okN and full or tostring(script),
+			name = script.Name,
+			className = script.ClassName,
+			status = status,
+			requires = info.requires,
+			services = info.services,
+			remotes = info.remotes,
+			children = info.children,
+			assetIds = info.assetIds,
+		}
+	end
+	local function writeScriptGraph()
+		if not OPTIONS.ScriptGraph then
+			return
+		end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			placeVersion = game.PlaceVersion,
+			scriptCount = #ScriptGraphData,
+			scripts = ScriptGraphData,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.ScriptGraphFile))
+			safeWriteFile(OPTIONS.ScriptGraphFile, raw)
 		end
 	end
 
@@ -6225,7 +6413,7 @@ local function synsaveinstance(...)
 					else
 						local ai = aiRepairSource(script, bytecode, reason)
 						if type(ai) == "string" and ai ~= "" then
-							output = "-- Reconstructed by AI Mode (verify before use)\n\n"
+							output = "-- Reconstructed by AI Fix Mode (verify before use)\n\n"
 								.. string.gsub(ai, "\0", "\\0")
 							SaveStats.scriptsRecoveredByAI += 1
 							SaveStats.scriptsDecompiled += 1
@@ -6420,7 +6608,7 @@ local function synsaveinstance(...)
 					else
 						local ai = aiRepairSource(instance, serverBytecode, "server script bytecode")
 						if type(ai) == "string" and ai ~= "" then
-							value = "-- Reconstructed by AI Mode (server script)\n\n" .. string.gsub(ai, "\0", "\\0")
+							value = "-- Reconstructed by AI Fix Mode (server script)\n\n" .. string.gsub(ai, "\0", "\\0")
 							SaveStats.scriptsServerRecovered += 1
 							SaveStats.scriptsRecoveredByAI += 1
 							SaveStats.scriptsDecompiled += 1
@@ -6429,7 +6617,7 @@ local function synsaveinstance(...)
 							serverReason = "server script bytecode present but decompile failed"
 							SaveStats.scriptsFailed += 1
 							if AIEnabled then
-								value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled\n\n--[[ AI Mode analysis:\n"
+								value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled\n\n--[[ AI Fix Mode analysis:\n"
 									.. analyzeScriptLocally(instance, nil, serverBytecode, serverReason)
 									.. "\n]]"
 								serverStatus = "ai_analysis"
@@ -6451,7 +6639,7 @@ local function synsaveinstance(...)
 						serverReason = "server script source not available client-side"
 						SaveStats.scriptsFailed += 1
 						if AIEnabled then
-							value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save\n\n--[[ AI Mode analysis:\n"
+							value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save\n\n--[[ AI Fix Mode analysis:\n"
 								.. analyzeScriptLocally(instance, nil, nil, serverReason)
 								.. "\n]]"
 							serverStatus = "ai_analysis"
@@ -6472,6 +6660,8 @@ local function synsaveinstance(...)
 				end
 			end
 		end
+
+		recordScriptGraph(instance, value)
 
 		local assetSourceBlock = ""
 		if recoveredSource then
@@ -7541,6 +7731,23 @@ local function synsaveinstance(...)
 			register_extra("Players", service.Players)
 		end
 
+		if OPTIONS.SaveLoadedModules and getloadedmodules then
+			local okLM, mods = pcall(getloadedmodules)
+			if okLM and type(mods) == "table" then
+				local extraModules = {}
+				local seenModules = {}
+				for _, m in mods do
+					if typeof(m) == "Instance" and not seenModules[m] then
+						seenModules[m] = true
+						extraModules[#extraModules + 1] = m
+					end
+				end
+				if #extraModules > 0 then
+					register_extra("Loaded Modules", extraModules)
+				end
+			end
+		end
+
 		if NilInstances and global_container.getnilinstances then
 			local nil_instances, nil_instances_size = {}, 1
 
@@ -7616,9 +7823,9 @@ local function synsaveinstance(...)
 		ServerStorage, ServerScriptService and Server Scripts are IMPOSSIBLE to save because of FilteringEnabled.
 		(Enhanced modes attempt best-effort recovery via SourceAssetId, bytecode, free-model lookup and AI.)
 
-		Enhanced modes (OneToOne / AIMode / SaveAssets / SaveBytecodeFiles / RuntimeCapture / Verify)
+		Enhanced modes (AllInOne / OneToOne / AIFixMode / SaveAssets / SaveBytecodeFiles / RuntimeCapture / Verify)
 		write extra files next to the save: assets_manifest.json, bytecode_manifest.json,
-		runtime_capture.json, save_verification.json, ai_summary.md and hyper_checkpoint.json.
+		runtime_capture.json, save_verification.json, script_graph.json and hyper_checkpoint.json.
 
 		Images, meshes, textures, sounds etc. failed to load or look invisible? Those assets are private. Try https://github.com/kartFr/Asset-Reuploader or similar.
 
@@ -7901,6 +8108,7 @@ local function synsaveinstance(...)
 
 		-- 10x enhanced post-save outputs
 		flushBytecodeManifest()
+		writeScriptGraph()
 		runAISummary(ctx, placename)
 		writeVerification(ctx, placename)
 		saveCheckpoint(true)

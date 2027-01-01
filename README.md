@@ -1,31 +1,40 @@
 # HyperSaveInstance
 - The ultimate **SaveInstance** that correctly saves any games **the way they look**, including colors, decals, unions and terrain.
-- **10x Enhanced**: 1:1 exhaustive mode, built-in AI Mode, asset downloading, standalone bytecode dumps, runtime state capture, best-effort server recovery, free-model lookup, verification report, and checkpoint/resume.
+- **10x Enhanced**: All-In-One mode, 1:1 exhaustive mode, opt-in AI Fix Mode, asset downloading, standalone bytecode dumps, runtime state capture, best-effort server recovery, free-model lookup, script graph, verification report, and checkpoint/resume.
 
 ## 10x Enhanced Usage
 
-### 1:1 Exhaustive Mode
+### All-In-One Mode
 ```lua
 local hsi = loadstring(game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/saveinstance.luau", true))()
 hsi({
-    mode = "1:1", -- or OneToOne = true
-    -- everything below is enabled automatically unless you override it:
+    mode = "all", -- or AllInOne = true
+    -- enables every recovery/save feature at once:
     -- Decompile, SaveBytecode, SaveBytecodeFiles, NilInstances, SaveAssets,
     -- RuntimeCapture, ServerRecovery, FreeModelLookup, Verify, Checkpoint,
-    -- RemoteDecompile, AIMode, RecoverScriptsFromAssets, ReadMe
+    -- RemoteDecompile, ScriptGraph, SaveLoadedModules, RecoverScriptsFromAssets, ReadMe
+    -- AI Fix Mode stays OFF unless you set AIFixMode = true explicitly.
 })
 ```
 
-### AI Mode (built-in local engine)
-`AIMode = true` works out of the box with **no API key, no network, and no external AI**. It runs a local heuristic engine that:
+### 1:1 Exhaustive Mode
+```lua
+hsi({
+    mode = "1:1", -- or OneToOne = true
+    -- same exhaustive recovery features; AI Fix Mode is OFF by default
+})
+```
+
+### AI Fix Mode (built-in local engine)
+`AIFixMode = true` (old `AIMode` alias still works) is **off by default** and is **not** turned on by AllInOne/1:1 unless you explicitly set it. It needs no API key, no network, and no external AI. The local heuristic engine:
 - classifies failed scripts and appends a useful analysis block (inferred purpose, obfuscation hints, bytecode string constants, recovery suggestion)
 - builds `ai_summary.md` with recovery stats, inferred script purposes, and scripts that need attention
 - flags obfuscated scripts and groups scripts by likely purpose
 
 ```lua
 hsi({
-    mode = "1:1",
-    AIMode = true, -- local heuristic AI; no key needed
+    mode = "all",
+    AIFixMode = true, -- opt-in local heuristic AI Fix Mode; no key needed
     AISummary = true,
 })
 ```
@@ -33,8 +42,8 @@ hsi({
 Optional external AI (off by default) can also repair failed decompiles and add analysis to the summary:
 ```lua
 hsi({
-    mode = "1:1",
-    AIMode = {
+    mode = "all",
+    AIFixMode = {
         Provider = "openai", -- "openai" (OpenAI-compatible) or "gemini"
         Endpoint = "https://api.openai.com/v1/chat/completions", -- optional
         Model = "gpt-4o-mini", -- optional
@@ -51,9 +60,11 @@ hsi({
     SaveAssets = true,          -- downloads rbxassetid assets -> assets/ + assets_manifest.json
     AssetFolder = "assets",
     SaveBytecodeFiles = true,   -- raw .luac per script -> bytecode/ + bytecode_manifest.json
-    RuntimeCapture = true,      -- runtime_capture.json (attributes, tags, remotes, modules, players)
+    RuntimeCapture = true,      -- runtime_capture.json (attributes, tags, remotes, modules, players, environment)
     ServerRecovery = true,      -- best-effort server script recovery (asset source / bytecode / free models)
     FreeModelLookup = true,     -- search Roblox catalog models by script name
+    SaveLoadedModules = true,   -- save getloadedmodules() scripts into the place file
+    ScriptGraph = true,         -- script_graph.json (requires, services, remotes, children, assets per script)
     Verify = true,              -- save_verification.json report
     Checkpoint = true,
     Resume = true,              -- resume previous checkpoint for this place
@@ -65,9 +76,10 @@ hsi({
 ### Extra Output Files (when enabled)
 - `assets/<id>.<ext>` + `assets_manifest.json`
 - `bytecode/<name>_<hash>.luac` + `bytecode_manifest.json`
-- `runtime_capture.json`
+- `runtime_capture.json` (includes environment snapshot: lighting, workspace/streaming, services)
 - `save_verification.json`
-- `ai_summary.md`
+- `script_graph.json`
+- `ai_summary.md` (AI Fix Mode only)
 - `hyper_checkpoint.json`
 
 ## Usage

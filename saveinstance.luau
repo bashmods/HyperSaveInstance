@@ -3864,6 +3864,7 @@ local function synsaveinstance(...)
 		AssetTimeout = 20,
 		MaxAssets = 1000,
 		AssetManifestFile = "assets_manifest.json",
+		SkipOfficialAssets = true, -- skip Roblox-created/official assets (Creator Id 1) when saving assets
 
 		SaveBytecodeFiles = false, -- write raw .luac bytecode per script
 		BytecodeFolder = "bytecode",
@@ -3895,6 +3896,27 @@ local function synsaveinstance(...)
 
 		ScriptGraph = false, -- write script_graph.json (requires, remotes, services, asset refs per script)
 		ScriptGraphFile = "script_graph.json",
+		RequireGraph = false, -- resolve require() expressions to script paths and write require_graph.json
+		RequireGraphFile = "require_graph.json",
+		LoaderDiscovery = false, -- detect loaders/frameworks and accessible hidden services, write loader_discovery.json
+		LoaderDiscoveryFile = "loader_discovery.json",
+		RuntimeTimeline = false, -- write runtime_capture_timeline.json snapshots
+		RuntimeTimelineFile = "runtime_capture_timeline.json",
+		PropertyHistory = false, -- write property_history.json (property changes during save)
+		PropertyHistoryFile = "property_history.json",
+		RecoveryReport = false, -- per-script recovery report with confidence, write recovery_report.json
+		RecoveryReportFile = "recovery_report.json",
+		ReimportVerify = false, -- verify saved output can be re-read/parsed and write reimport_report.json
+		ReimportReportFile = "reimport_report.json",
+		StreamingRegionsFile = "streaming_regions.json",
+		AssetLockfile = false, -- write asset_lockfile.json
+		AssetLockfileFile = "asset_lockfile.json",
+		FreeModelFingerprintDb = false, -- persist free-model fingerprint cache across saves
+		FreeModelFingerprintFile = "hyper_cache/free_model_fingerprints.json",
+		PortableBundle = false, -- export single-file hyper_project_bundle.json with project data
+		PortableBundleFile = "export_project/hyper_project_bundle.json",
+		HiddenServicesArchive = false, -- write hidden_services_archive.json with nil/hidden instance details
+		HiddenServicesArchiveFile = "hidden_services_archive.json",
 
 		IsolateLocalPlayer = false, --  #service.StarterGui:GetChildren() == 0
 		IsolateLocalPlayerCharacter = false,
@@ -3967,6 +3989,14 @@ local function synsaveinstance(...)
 			RuntimeState = "RuntimeCapture",
 			DownloadAssets = "SaveAssets",
 			SaveBytecodeToFiles = "SaveBytecodeFiles",
+			SkipRobloxAssets = "SkipOfficialAssets",
+			SkipDefaultAssets = "SkipOfficialAssets",
+			RequireResolution = "RequireGraph",
+			AutoLoaderDiscovery = "LoaderDiscovery",
+			Timeline = "RuntimeTimeline",
+			PropertyTimeline = "PropertyHistory",
+			ReimportCheck = "ReimportVerify",
+			PortableProject = "PortableBundle",
 		},
 		OptionsAliasesInverse = {
 			DisableCompression = "CompressionMode",
@@ -4148,6 +4178,16 @@ local function synsaveinstance(...)
 			enable("RequestStreamingRegions", true)
 			enable("SaveHiddenServices", true)
 			enable("ExportProject", true)
+			enable("RequireGraph", true)
+			enable("LoaderDiscovery", true)
+			enable("RuntimeTimeline", true)
+			enable("PropertyHistory", true)
+			enable("RecoveryReport", true)
+			enable("ReimportVerify", true)
+			enable("AssetLockfile", true)
+			enable("FreeModelFingerprintDb", true)
+			enable("PortableBundle", true)
+			enable("HiddenServicesArchive", true)
 		end
 		if allInOne then
 			OPTIONS.AllInOne = true
@@ -4884,10 +4924,13 @@ local function synsaveinstance(...)
 		scriptsRecoveredByRemote = 0,
 		scriptsServer = 0,
 		scriptsServerRecovered = 0,
+		scriptsServerStub = 0,
+		loadersDiscovered = 0,
 		bytecodeSaved = 0,
 		assetsFound = 0,
 		assetsDownloaded = 0,
 		assetsFailed = 0,
+		assetsSkipped = 0,
 		nilInstances = 0,
 		runtimeCaptured = false,
 		aiRequests = 0,
@@ -5002,6 +5045,703 @@ local function synsaveinstance(...)
 		end
 		return nil
 	end
+
+	local HSI = (function()
+	local function instancePath(inst)
+		if typeof(inst) ~= "Instance" then
+			return tostring(inst)
+		end
+		local ok, full = pcall(function()
+			return inst:GetFullName()
+		end)
+		return ok and full or tostring(inst)
+	end
+
+	local RecoveryEntries, RecoveryByKey = {}, {}
+	local function recoveryConfidence(status, method)
+		if status == "ok" and method == "source" then return 1.0 end
+		if status == "ok" then return 0.95 end
+		if status == "recovered" or method == "source_asset" then return 0.9 end
+		if method == "remote_decompile" or status == "remote" then return 0.9 end
+		if method == "free_model" or status == "free_model" then return 0.85 end
+		if status == "ai_external" then return 0.55 end
+		if status == "stub" then return 0.35 end
+		if status == "ai_analysis" then return 0.2 end
+		if status == "failed" then return 0.0 end
+		return 0.5
+	end
+	local function recordRecovery(script, status, method, reason, bytecode, extra)
+		local path = instancePath(script)
+		local key = path
+		local entry = RecoveryByKey[key]
+		if not entry then
+			entry = {
+				path = path,
+				name = script.Name,
+				className = script.ClassName,
+				runContext = (function()
+					local ok, rc = pcall(function()
+						return tostring(script.RunContext)
+					end)
+					return ok and rc or nil
+				end)(),
+				updatedAt = os.time(),
+			}
+			RecoveryByKey[key] = entry
+			RecoveryEntries[#RecoveryEntries + 1] = entry
+		end
+		entry.status = tostring(status or "unknown")
+		entry.method = tostring(method or "unknown")
+		entry.reason = reason and tostring(reason) or nil
+		entry.bytecodeSize = type(bytecode) == "string" and #bytecode or 0
+		entry.confidence = recoveryConfidence(status, method)
+		if type(extra) == "table" then
+			for k, v in pairs(extra) do entry[k] = v end
+		end
+		local rank = { ["ok"] = 5, ["recovered"] = 4, ["remote"] = 4, ["free_model"] = 4, ["ai_external"] = 3, ["stub"] = 2, ["ai_analysis"] = 1, ["failed"] = 0 }
+		local oldStatus = entry._rankStatus
+		if oldStatus and (rank[entry.status] or 0) < (rank[oldStatus] or 0) then
+			entry.status = oldStatus
+			entry.method = entry._rankMethod or entry.method
+			entry.confidence = math.max(entry.confidence, entry._rankConfidence or 0)
+		else
+			entry._rankStatus = entry.status
+			entry._rankMethod = entry.method
+			entry._rankConfidence = entry.confidence
+		end
+	end
+	local function writeRecoveryReport()
+		if not OPTIONS.RecoveryReport then
+			return
+		end
+		local list = {}
+		local counts = { ok = 0, recovered = 0, remote = 0, free_model = 0, ai_external = 0, stub = 0, ai_analysis = 0, failed = 0, other = 0 }
+		local avg = 0
+		for _, e in ipairs(RecoveryEntries) do
+			local clean = {}
+			for k, v in pairs(e) do
+				if not string.find(tostring(k), "^_rank", 1, true) then
+					clean[k] = v
+				end
+			end
+			list[#list + 1] = clean
+			counts[e.status] = (counts[e.status] or 0) + 1
+			avg += e.confidence or 0
+		end
+		if #list > 0 then avg = avg / #list end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			placeVersion = game.PlaceVersion,
+			totalScripts = #list,
+			averageConfidence = avg,
+			statusCounts = counts,
+			scripts = list,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.RecoveryReportFile or "recovery_report.json"))
+			safeWriteFile(OPTIONS.RecoveryReportFile or "recovery_report.json", raw)
+		end
+	end
+
+	-- Runtime capture timeline
+	local RuntimeTimeline = {}
+	local function captureTimelineSnapshot(tag)
+		local snap = {
+			tag = tostring(tag),
+			time = os.time(),
+			clock = os.clock(),
+		}
+		local okDesc, desc = pcall(function()
+			return game:GetDescendants()
+		end)
+		if okDesc and type(desc) == "table" then
+			local scripts, remotes, instances = 0, 0, #desc
+			for _, inst in ipairs(desc) do
+				if typeof(inst) == "Instance" then
+					if inst:IsA("LuaSourceContainer") then scripts += 1 end
+					if inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") or inst:IsA("UnreliableRemoteEvent") or inst:IsA("BindableEvent") or inst:IsA("BindableFunction") then remotes += 1 end
+				end
+			end
+			snap.instances = instances
+			snap.scripts = scripts
+			snap.remotes = remotes
+		end
+		local okP, players = pcall(function()
+			return service.Players:GetPlayers()
+		end)
+		if okP and type(players) == "table" then
+			local pstate = {}
+			for _, plr in ipairs(players) do
+				local char = plr.Character
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				pstate[plr.Name] = {
+					userId = plr.UserId,
+					team = plr.Team and plr.Team.Name or nil,
+					position = hrp and tostring(hrp.Position) or nil,
+					health = hum and hum.Health or nil,
+				}
+			end
+			snap.players = pstate
+		end
+		local nilCount = 0
+		if getnilinstances then
+			local okN, nils = pcall(getnilinstances)
+			if okN and type(nils) == "table" then nilCount = #nils end
+		end
+		snap.nilInstances = nilCount
+		RuntimeTimeline[#RuntimeTimeline + 1] = snap
+		return snap
+	end
+	local function writeRuntimeTimeline()
+		if not OPTIONS.RuntimeTimeline then
+			return
+		end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			snapshotCount = #RuntimeTimeline,
+			snapshots = RuntimeTimeline,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.RuntimeTimelineFile or "runtime_capture_timeline.json"))
+			safeWriteFile(OPTIONS.RuntimeTimelineFile or "runtime_capture_timeline.json", raw)
+		end
+	end
+
+	-- Property history (changes during save)
+	local PROPERTY_HISTORY_NAMES = {
+		"Anchored", "CanCollide", "CanTouch", "CanQuery", "Transparency", "Color", "Size",
+		"Position", "Orientation", "Material", "Visible", "Text", "Value", "Enabled",
+		"Image", "Texture", "SoundId", "AnimationId", "Health", "MaxHealth", "WalkSpeed",
+		"JumpPower", "AlwaysOnTop", "ZIndex", "Name", "Parent",
+	}
+	local function capturePropertySnapshot(root)
+		local snap = {}
+		local ok, desc = pcall(function()
+			if root then
+				return { root }
+			end
+			return game:GetDescendants()
+		end)
+		if not ok or type(desc) ~= "table" then
+			return snap
+		end
+		local count = 0
+		for _, inst in ipairs(desc) do
+			if typeof(inst) == "Instance" then
+				count += 1
+				if count > 6000 then break end
+				local values = {}
+				local any = false
+				for _, prop in ipairs(PROPERTY_HISTORY_NAMES) do
+					local okR, v = pcall(function()
+						return inst[prop]
+					end)
+					if okR and v ~= nil then
+						if typeof(v) == "Instance" then
+							values[prop] = instancePath(v)
+						elseif type(v) == "string" or type(v) == "number" or type(v) == "boolean" then
+							values[prop] = v
+						else
+							values[prop] = tostring(v)
+						end
+						any = true
+					end
+				end
+				if any then
+					snap[instancePath(inst)] = values
+				end
+			end
+		end
+		return snap
+	end
+	local function writePropertyHistory(baseline)
+		if not OPTIONS.PropertyHistory or type(baseline) ~= "table" then
+			return
+		end
+		local current = capturePropertySnapshot()
+		local changes = {}
+		local changeCount = 0
+		for path, vals in pairs(current) do
+			local old = baseline[path]
+			if old then
+				for prop, v in pairs(vals) do
+					if old[prop] ~= v then
+						changeCount += 1
+						if changeCount <= 2000 then
+							changes[#changes + 1] = { path = path, property = prop, before = old[prop], after = v }
+						end
+					end
+				end
+			elseif changeCount < 2000 then
+				changes[#changes + 1] = { path = path, event = "added" }
+			end
+		end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			changeCount = changeCount,
+			changes = changes,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.PropertyHistoryFile or "property_history.json"))
+			safeWriteFile(OPTIONS.PropertyHistoryFile or "property_history.json", raw)
+		end
+	end
+
+	-- Require graph resolution
+	local ScriptPathIndex = nil
+	local function buildScriptPathIndex()
+		local index = { byName = {}, paths = {} }
+		local function add(inst)
+			if typeof(inst) == "Instance" and inst:IsA("LuaSourceContainer") then
+				local path = instancePath(inst)
+				index.paths[path] = true
+				if not index.byName[inst.Name] then
+					index.byName[inst.Name] = {}
+				end
+				local list = index.byName[inst.Name]
+				local exists = false
+				for _, p in ipairs(list) do
+					if p == path then exists = true break end
+				end
+				if not exists then list[#list + 1] = path end
+			end
+		end
+		local okD, desc = pcall(function()
+			return game:GetDescendants()
+		end)
+		if okD and type(desc) == "table" then
+			for _, inst in ipairs(desc) do add(inst) end
+		end
+		if getloadedmodules then
+			local okM, mods = pcall(getloadedmodules)
+			if okM and type(mods) == "table" then
+				for _, inst in ipairs(mods) do add(inst) end
+			end
+		end
+		if getnilinstances then
+			local okN, nils = pcall(getnilinstances)
+			if okN and type(nils) == "table" then
+				for _, inst in ipairs(nils) do add(inst) end
+			end
+		end
+		return index
+	end
+	local function resolveRequireExpr(script, expr)
+		if type(expr) ~= "string" then
+			return nil
+		end
+		expr = string.gsub(expr, "^%s+", "")
+		expr = string.gsub(expr, "%s+$", "")
+		if expr == "" then
+			return nil
+		end
+		local literal = string.match(expr, '^["\'](.-)["\']$')
+		if literal then
+			if not ScriptPathIndex then ScriptPathIndex = buildScriptPathIndex() end
+			local base = string.match(literal, "([^/\\]+)$") or literal
+			local candidates = ScriptPathIndex.byName[base]
+			if candidates then
+				for _, p in ipairs(candidates) do
+					if p == literal or string.sub(p, -#literal) == literal then
+						return p, "string"
+					end
+				end
+				return candidates[1], "string"
+			end
+			return nil, "string"
+		end
+		if string.match(expr, "^script") then
+			local rest = string.sub(expr, 7)
+			local cur = script
+			while #rest > 0 do
+				local prop = string.match(rest, "^%.([%w_]+)")
+				if prop then
+					rest = string.sub(rest, #prop + 2)
+					if prop == "Parent" then
+						local ok, parent = pcall(function() return cur.Parent end)
+						if not (ok and parent) then return nil end
+						cur = parent
+					elseif prop == "Name" then
+						cur = cur.Name
+					else
+						local ok, child = pcall(function() return cur:FindFirstChild(prop) end)
+						if not (ok and child) then return nil end
+						cur = child
+					end
+				else
+					local arg = string.match(rest, "^[:%.]?WaitForChild%s*%(%s*[\"']([^\"']+)")
+					if not arg then
+						arg = string.match(rest, "^:[%w_]+%s*%(%s*[\"']([^\"']+)")
+					end
+					if arg then
+						local ok, child = pcall(function() return cur:WaitForChild(arg, 1) end)
+						if not (ok and child) then
+							local ok2, child2 = pcall(function() return cur:FindFirstChild(arg) end)
+							child = ok2 and child2 or nil
+						end
+						if not (child and typeof(child) == "Instance") then return nil end
+						cur = child
+						rest = ""
+					else
+						break
+					end
+				end
+			end
+			if typeof(cur) == "Instance" and (cur ~= script or expr == "script") then
+				return instancePath(cur), "script_path"
+			end
+		end
+		local name = string.match(expr, "([%w_]+)$")
+		if name and #name >= 3 then
+			if not ScriptPathIndex then ScriptPathIndex = buildScriptPathIndex() end
+			local candidates = ScriptPathIndex.byName[name]
+			if candidates and #candidates == 1 then
+				return candidates[1], "name_match"
+			end
+		end
+		return nil
+	end
+
+	-- Loader/framework discovery
+	local LOADER_MARKERS = {
+		{ "Knit", { "Knit.CreateService", "Knit.CreateController", "Knit.Start", "KnitInit", "KnitStart" } },
+		{ "Flamework", { "Flamework", "@Service", "@Controller", "OnStart", "OnInit" } },
+		{ "Aero", { "Aero", "AeroService", "AeroController" } },
+		{ "Sleitnick/Knit", { "Knit", "Comm", "Signal" } },
+		{ "Matter", { "Matter", "UseService" } },
+		{ "Fusion", { "Fusion", "scope", "Hydrate" } },
+		{ "Roact/React", { "Roact", "React.createElement", "createElement" } },
+		{ "ProfileService", { "ProfileService", "Profiles", "LoadProfileAsync" } },
+		{ "ProfileStore", { "ProfileStore", "StartSessionAsync" } },
+	}
+	local LoaderScriptHits = {}
+	local function scanLoaderScript(path, source, className)
+		if type(source) ~= "string" then return end
+		for _, marker in ipairs(LOADER_MARKERS) do
+			for _, kw in ipairs(marker[2]) do
+				if string.find(source, kw, 1, true) then
+					LoaderScriptHits[#LoaderScriptHits + 1] = {
+						framework = marker[1],
+						path = path,
+						className = className,
+						marker = kw,
+					}
+					break
+				end
+			end
+		end
+	end
+	local function discoverHiddenServices()
+		local out = {}
+		for _, serviceName in ipairs({ "ServerStorage", "ServerScriptService", "ReplicatedStorage", "ReplicatedFirst", "StarterPlayer", "StarterGui", "StarterPack", "Workspace" }) do
+			local okS, svc = pcall(game.GetService, game, serviceName)
+			if okS and svc then
+				local okC, children = pcall(function() return svc:GetChildren() end)
+				local okD, descCount = pcall(function()
+					local d = svc:GetDescendants()
+					return #d
+				end)
+				out[serviceName] = {
+					accessible = okC and type(children) == "table",
+					childCount = okC and type(children) == "table" and #children or 0,
+					descendantCount = okD and descCount or 0,
+				}
+			end
+		end
+		return out
+	end
+	local function writeLoaderDiscovery()
+		if not OPTIONS.LoaderDiscovery then
+			return
+		end
+		local frameworks = {}
+		local loaders = {}
+		for _, hit in ipairs(LoaderScriptHits) do
+			frameworks[hit.framework] = (frameworks[hit.framework] or 0) + 1
+			if #loaders < 300 then
+				loaders[#loaders + 1] = hit
+			end
+		end
+		local names = {}
+		for name in pairs(frameworks) do names[#names + 1] = name end
+		table.sort(names)
+		local frameworkList = {}
+		for _, name in ipairs(names) do
+			frameworkList[#frameworkList + 1] = { name = name, matches = frameworks[name] }
+		end
+		SaveStats.loadersDiscovered = #frameworkList
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			frameworkCount = #frameworkList,
+			frameworks = frameworkList,
+			loaderScripts = loaders,
+			services = discoverHiddenServices(),
+			loadedModuleCount = (function()
+				if not getloadedmodules then return 0 end
+				local ok, mods = pcall(getloadedmodules)
+				return ok and type(mods) == "table" and #mods or 0
+			end)(),
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.LoaderDiscoveryFile or "loader_discovery.json"))
+			safeWriteFile(OPTIONS.LoaderDiscoveryFile or "loader_discovery.json", raw)
+		end
+	end
+
+	-- Free model fingerprint database
+	local FreeModelDb = nil
+	local FreeModelDbDirty = false
+	local function freeModelDbFile()
+		return OPTIONS.FreeModelFingerprintFile or "hyper_cache/free_model_fingerprints.json"
+	end
+	local function loadFreeModelDb()
+		if FreeModelDb then return FreeModelDb end
+		FreeModelDb = {}
+		if (OPTIONS.FreeModelFingerprintDb or OPTIONS.FreeModelLookup or OPTIONS.ServerRecovery) and readfile and isfile then
+			local path = freeModelDbFile()
+			local okFile, exists = pcall(isfile, path)
+			if okFile and exists then
+				local ok, raw = pcall(readfile, path)
+				if ok and type(raw) == "string" and raw ~= "" then
+					local decoded = jsonDecodeSafe(raw)
+					if type(decoded) == "table" and type(decoded.models) == "table" then
+						FreeModelDb = decoded.models
+					elseif type(decoded) == "table" then
+						FreeModelDb = decoded
+					end
+				end
+			end
+		end
+		return FreeModelDb
+	end
+	local function saveFreeModelDb(force)
+		if not (OPTIONS.FreeModelFingerprintDb or OPTIONS.FreeModelLookup or OPTIONS.ServerRecovery) then
+			return
+		end
+		if not force and not FreeModelDbDirty then return end
+		if not FreeModelDb then return end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			models = FreeModelDb,
+		})
+		if raw then
+			local path = freeModelDbFile()
+			ensureFolder(folderOf(path))
+			safeWriteFile(path, raw)
+			FreeModelDbDirty = false
+		end
+	end
+
+	-- Asset lockfile
+	local function writeAssetLockfile(manifest)
+		if not OPTIONS.AssetLockfile or type(manifest) ~= "table" then
+			return
+		end
+		local entries = {}
+		local list = {}
+		for id, entry in pairs(manifest.assets or {}) do
+			local e = {
+				id = id,
+				status = entry.status,
+				file = entry.file,
+				size = entry.size,
+				sha = entry.sha,
+				count = entry.count,
+				references = entry.references,
+			}
+			list[#list + 1] = e
+			entries[tostring(id)] = e
+		end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			skipOfficialAssets = manifest.skipOfficialAssets,
+			assetCount = #list,
+			assets = entries,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.AssetLockfileFile or "asset_lockfile.json"))
+			safeWriteFile(OPTIONS.AssetLockfileFile or "asset_lockfile.json", raw)
+		end
+	end
+
+	-- Re-import verifier
+	local function writeReimportReport(savedFile)
+		if not (OPTIONS.ReimportVerify or OPTIONS.Verify) then
+			return
+		end
+		local report = {
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			savedFile = savedFile,
+			checks = {},
+		}
+		local allOk = true
+		local function check(name, ok, detail)
+			report.checks[#report.checks + 1] = { name = name, ok = ok == true, detail = detail }
+			if not ok then allOk = false end
+		end
+		check("savedFileProvided", type(savedFile) == "string" and savedFile ~= "", savedFile)
+		if type(savedFile) == "string" and savedFile ~= "" and readfile then
+			local okR, raw = pcall(readfile, savedFile)
+			if okR and type(raw) == "string" then
+				report.fileSize = #raw
+				report.matchesExpectedSize = (#raw == totalsize)
+				check("fileExists", #raw > 0, tostring(#raw) .. " bytes")
+				check("sizeMatches", #raw == totalsize, "expected=" .. tostring(totalsize))
+				check("binaryHeader", string.sub(raw, 1, 7) == "<roblox", "prefix=" .. string.sub(raw, 1, 16))
+				report.headerPrefix = string.sub(raw, 1, 24)
+			else
+				check("fileReadable", false, tostring(raw))
+			end
+		else
+			check("readfileAvailable", false, "readfile unavailable")
+		end
+		check("hasVerification", (function()
+			if not isfile then return false end
+			local ok, res = pcall(isfile, OPTIONS.VerificationFile or "save_verification.json")
+			return ok and res == true
+		end)(), OPTIONS.VerificationFile)
+		if type(savedFile) == "string" and savedFile ~= "" and readfile then
+			local okR, raw = pcall(readfile, savedFile)
+			if okR and type(raw) == "string" then
+				if OPTIONS.Binary then
+					check("containsReadmeMarker", string.find(raw, "HyperSaveInstance", 1, true) ~= nil, "readme marker")
+				end
+			end
+		end
+		report.passed = allOk
+		local raw = jsonEncodeSafe(report)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.ReimportReportFile or "reimport_report.json"))
+			safeWriteFile(OPTIONS.ReimportReportFile or "reimport_report.json", raw)
+		end
+		return report
+	end
+
+	-- Hidden services / nil-instance archive
+	local function writeHiddenServicesArchive(ctx)
+		if not (OPTIONS.HiddenServicesArchive or OPTIONS.SaveHiddenServices) then
+			return
+		end
+		local archive = {
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			services = discoverHiddenServices(),
+			nilInstances = {},
+			virtualEntries = {},
+		}
+		if getnilinstances then
+			local okN, nils = pcall(getnilinstances)
+			if okN and type(nils) == "table" then
+				for i, inst in ipairs(nils) do
+					if i > 3000 then break end
+					if typeof(inst) == "Instance" then
+						local children = {}
+						local okC, kids = pcall(function() return inst:GetChildren() end)
+						if okC and type(kids) == "table" then
+							for j = 1, math.min(#kids, 40) do
+								children[#children + 1] = { name = kids[j].Name, className = kids[j].ClassName }
+							end
+						end
+						local attrs = {}
+						local okA, a = pcall(function() return inst:GetAttributes() end)
+						if okA and type(a) == "table" then
+							for k, v in pairs(a) do attrs[k] = tostring(v) end
+						end
+						archive.nilInstances[#archive.nilInstances + 1] = {
+							className = inst.ClassName,
+							name = inst.Name,
+							parent = (function()
+								local ok, p = pcall(function() return inst.Parent end)
+								return ok and p and instancePath(p) or nil
+							end)(),
+							children = children,
+							attributes = attrs,
+						}
+					end
+				end
+			end
+		end
+		if ctx and ctx.entries then
+			for inst in ctx.entries do
+				if typeof(inst) == "Instance" and not inst.Parent then
+					if #archive.virtualEntries < 500 then
+						archive.virtualEntries[#archive.virtualEntries + 1] = {
+							path = instancePath(inst),
+							className = inst.ClassName,
+							name = inst.Name,
+						}
+					end
+				end
+			end
+		end
+		local raw = jsonEncodeSafe(archive)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.HiddenServicesArchiveFile or "hidden_services_archive.json"))
+			safeWriteFile(OPTIONS.HiddenServicesArchiveFile or "hidden_services_archive.json", raw)
+		end
+	end
+
+	local StreamingRegionData = nil
+	local function writeStreamingRegions()
+		if not OPTIONS.RequestStreamingRegions or not StreamingRegionData then
+			return
+		end
+		local raw = jsonEncodeSafe(StreamingRegionData)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.StreamingRegionsFile or "streaming_regions.json"))
+			safeWriteFile(OPTIONS.StreamingRegionsFile or "streaming_regions.json", raw)
+		end
+	end
+
+	return {
+		writeRecoveryReport = writeRecoveryReport,
+		captureTimelineSnapshot = captureTimelineSnapshot,
+		writeRuntimeTimeline = writeRuntimeTimeline,
+		capturePropertySnapshot = capturePropertySnapshot,
+		writePropertyHistory = writePropertyHistory,
+		resolveRequireExpr = resolveRequireExpr,
+		scanLoaderScript = scanLoaderScript,
+		writeLoaderDiscovery = writeLoaderDiscovery,
+		loadFreeModelDb = loadFreeModelDb,
+		markFreeModelDirty = function() FreeModelDbDirty = true end,
+		saveFreeModelDb = saveFreeModelDb,
+		writeAssetLockfile = writeAssetLockfile,
+		writeReimportReport = writeReimportReport,
+		writeHiddenServicesArchive = writeHiddenServicesArchive,
+		writeStreamingRegions = writeStreamingRegions,
+		serverScriptStub = serverScriptStub,
+		recordRecovery = recordRecovery,
+		streaming = {
+			ensure = function()
+				if not StreamingRegionData then
+					StreamingRegionData = { generatedAt = os.time(), placeId = game.PlaceId, streamingEnabled = true, points = {} }
+				end
+				return StreamingRegionData
+			end,
+			addPoint = function(index, pos, ok)
+				local data = StreamingRegionData or { generatedAt = os.time(), placeId = game.PlaceId, streamingEnabled = true, points = {} }
+				StreamingRegionData = data
+				data.points[#data.points + 1] = { index = index, position = tostring(pos), requested = ok == true }
+			end,
+			finish = function(pointCount, beforeDesc, afterDesc)
+				local data = StreamingRegionData or { generatedAt = os.time(), placeId = game.PlaceId, streamingEnabled = true, points = {} }
+				StreamingRegionData = data
+				data.pointCount = pointCount
+				data.beforeDescendantCount = beforeDesc
+				data.afterDescendantCount = afterDesc
+				data.gainedDescendants = math.max(0, afterDesc - beforeDesc)
+			end,
+		},
+	}
+end)()
 
 	-- ===== AI Fix Mode (local heuristic engine + optional external provider) =====
 	local AIEnabled = OPTIONS.AIFixMode == true
@@ -5210,6 +5950,55 @@ local function synsaveinstance(...)
 			SaveStats.scriptsAnalyzedByAI += 1
 		end
 	end
+	function HSI.serverScriptStub(script, bytecode, reason)
+		local full = instancePath(script)
+		local purpose = inferScriptPurpose(script.Name, full, script.ClassName)
+		local lines = {
+			"-- [FilteringEnabled] Server Script source is not available client-side.",
+			"-- HyperSaveInstance server stub (best-effort reconstruction; verify before use).",
+			"-- Script: " .. full .. " (" .. tostring(script.ClassName) .. ")",
+			"-- Inferred purpose: " .. tostring(purpose),
+			"-- Reason: " .. tostring(reason or "server source unavailable"),
+		}
+		local strings = {}
+		if type(bytecode) == "string" and #bytecode > 0 then
+			local raw = extractBytecodeStrings(bytecode)
+			for _, s in ipairs(raw) do
+				if #s >= 4 and #s <= 160 and not string.find(s, "[\r\n]") then
+					strings[#strings + 1] = s
+					if #strings >= 30 then break end
+				end
+			end
+			lines[#lines + 1] = "-- Bytecode size: " .. #bytecode .. " bytes"
+			if #strings > 0 then
+				lines[#lines + 1] = "-- Bytecode string clues: " .. table.concat(strings, " | ")
+			end
+		end
+		local okChildren, children = pcall(function() return script:GetChildren() end)
+		if okChildren and type(children) == "table" then
+			local names = {}
+			for _, child in ipairs(children) do
+				if child:IsA("RemoteEvent")
+					or child:IsA("RemoteFunction")
+					or child:IsA("UnreliableRemoteEvent")
+					or child:IsA("BindableEvent")
+					or child:IsA("BindableFunction")
+					or child:IsA("ModuleScript")
+				then
+					names[#names + 1] = child.ClassName .. ":" .. child.Name
+					if #names >= 30 then break end
+				end
+			end
+			if #names > 0 then
+				lines[#lines + 1] = "-- Child remotes/modules: " .. table.concat(names, ", ")
+			end
+		end
+		lines[#lines + 1] = "--[["
+		lines[#lines + 1] = "Server script stub generated because FilteringEnabled prevents reading server source."
+		lines[#lines + 1] = "Use RecoveryReport / ServerRecovery / FreeModelLookup / RemoteDecompile / AI Fix Mode for more recovery."
+		lines[#lines + 1] = "]]"
+		return table.concat(lines, "\n")
+	end
 	local function aiCanUse()
 		if not (AIEnabled and AIUseExternal) then
 			return false
@@ -5388,7 +6177,7 @@ local function synsaveinstance(...)
 			"- Bytecode files saved: " .. tostring(SaveStats.bytecodeSaved),
 			"",
 			"## Assets",
-			"- Found: " .. tostring(SaveStats.assetsFound) .. ", downloaded: " .. tostring(SaveStats.assetsDownloaded) .. ", failed: " .. tostring(SaveStats.assetsFailed),
+			"- Found: " .. tostring(SaveStats.assetsFound) .. ", downloaded: " .. tostring(SaveStats.assetsDownloaded) .. ", skipped official: " .. tostring(SaveStats.assetsSkipped or 0) .. ", failed: " .. tostring(SaveStats.assetsFailed),
 			"",
 			"## Inferred script purposes",
 		}
@@ -5572,6 +6361,7 @@ local function synsaveinstance(...)
 		checkpointData.placeId = game.PlaceId
 		checkpointData.placeVersion = game.PlaceVersion
 		checkpointData.updatedAt = os.time()
+		checkpointData.resumeCount = (checkpointData.resumeCount or 0)
 		local raw = jsonEncodeSafe(checkpointData)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.CheckpointFile))
@@ -5579,6 +6369,19 @@ local function synsaveinstance(...)
 		end
 	end
 	loadCheckpoint()
+
+	local function markCheckpointStage(name, extra)
+		if not CheckpointEnabled then
+			return
+		end
+		checkpointData.stages = checkpointData.stages or {}
+		checkpointData.stages[tostring(name)] = {
+			time = os.time(),
+			clock = os.clock(),
+			extra = extra,
+		}
+		saveCheckpoint(false)
+	end
 
 	-- ===== Bytecode files =====
 	local bytecodeManifest = {}
@@ -5600,11 +6403,20 @@ local function synsaveinstance(...)
 		safeName = string.sub(safeName, 1, 120)
 		local file = OPTIONS.BytecodeFolder .. "/" .. safeName .. "_" .. hash .. ".luac"
 		if safeWriteFile(file, bytecode) then
+			local runContext, sourceAssetId, parentName
+			pcall(function() runContext = tostring(script.RunContext) end)
+			pcall(function() sourceAssetId = script.SourceAssetId end)
+			pcall(function() parentName = script.Parent and script.Parent:GetFullName() or nil end)
 			bytecodeManifest[fullName] = {
 				file = file,
 				hash = hash,
 				size = #bytecode,
 				className = script.ClassName,
+				runContext = runContext,
+				sourceAssetId = sourceAssetId,
+				parent = parentName,
+				scriptName = script.Name,
+				archivedAt = os.time(),
 			}
 			bytecodeManifestDirty = true
 			SaveStats.bytecodeSaved += 1
@@ -5622,6 +6434,11 @@ local function synsaveinstance(...)
 				hash = info.hash,
 				size = info.size,
 				className = info.className,
+				scriptName = info.scriptName,
+				runContext = info.runContext,
+				sourceAssetId = info.sourceAssetId,
+				parent = info.parent,
+				archivedAt = info.archivedAt,
 			}
 		end
 		table.sort(list, function(a, b)
@@ -5631,6 +6448,7 @@ local function synsaveinstance(...)
 			folder = OPTIONS.BytecodeFolder,
 			generatedAt = os.time(),
 			placeId = game.PlaceId,
+			scriptCount = #list,
 			scripts = list,
 		})
 		if raw then
@@ -5717,6 +6535,7 @@ local function synsaveinstance(...)
 				entry.references[#entry.references + 1] = (okN and full or "?") .. "." .. tostring(prop)
 			end
 		end
+		local sourceScan = 0
 		if ctx and ctx.entries then
 			for inst in ctx.entries do
 				if typeof(inst) == "Instance" then
@@ -5725,6 +6544,15 @@ local function synsaveinstance(...)
 						if ok and value ~= nil then
 							for _, id in extractAssetIdsFromValue(value) do
 								add(id, inst, propName)
+							end
+						end
+					end
+					if inst:IsA("LuaSourceContainer") and sourceScan < 800 then
+						sourceScan += 1
+						local okS, src = pcall(function() return inst.Source end)
+						if okS and type(src) == "string" and string.find(src, "rbxassetid://", 1, true) then
+							for _, id in extractAssetIdsFromValue(src) do
+								add(id, inst, "Source")
 							end
 						end
 					end
@@ -5796,6 +6624,61 @@ local function synsaveinstance(...)
 		end
 		return nil
 	end
+	local OFFICIAL_ASSET_IDS = {
+		[1818] = true,
+		[1819] = true,
+		[1820] = true,
+		[1821] = true,
+		[1822] = true,
+		[1823] = true,
+	}
+	local officialAssetCache = {}
+	local function isOfficialAsset(assetId)
+		if OPTIONS.SkipOfficialAssets ~= true then
+			return false, nil
+		end
+		local key = tostring(assetId)
+		if officialAssetCache[assetId] ~= nil then
+			return officialAssetCache[assetId], "cache"
+		end
+		if checkpointData.officialAssets and checkpointData.officialAssets[key] ~= nil then
+			officialAssetCache[assetId] = checkpointData.officialAssets[key] == true
+			return officialAssetCache[assetId], "checkpoint"
+		end
+		if OFFICIAL_ASSET_IDS[assetId] then
+			officialAssetCache[assetId] = true
+			return true, "known"
+		end
+		local res, err = httpRequestSync({
+			Url = "https://economy.roblox.com/v2/assets/" .. key .. "/details",
+			Method = "GET",
+		}, math.min(tonumber(OPTIONS.AssetTimeout) or 20, 10))
+		local official = false
+		local creatorName = nil
+		if res then
+			local status = responseStatus(res)
+			local body = responseBody(res)
+			if status == 200 and type(body) == "string" then
+				local decoded = jsonDecodeSafe(body)
+				local creator = decoded and (decoded.Creator or decoded.creator)
+				if type(creator) == "table" then
+					local cid = creator.CreatorTargetId or creator.Id or creator.CreatorTargetId
+					creatorName = creator.Name
+					if cid == 1 or creatorName == "Roblox" then
+						official = true
+					end
+				end
+			end
+		elseif err then
+			dbg("[assets] official check failed for", assetId, err)
+		end
+		officialAssetCache[assetId] = official
+		if not checkpointData.officialAssets then
+			checkpointData.officialAssets = {}
+		end
+		checkpointData.officialAssets[key] = official
+		return official, creatorName
+	end
 	local function saveAllAssets(ctx)
 		if not OPTIONS.SaveAssets then
 			return
@@ -5808,11 +6691,15 @@ local function synsaveinstance(...)
 		end
 		table.sort(ids)
 		SaveStats.assetsFound = #ids
+		if OPTIONS.SkipOfficialAssets == true then
+			SaveStats.assetsSkipped = 0
+		end
 		local limit = OPTIONS.MaxAssets or 1000
 		local manifest = {
 			generatedAt = os.time(),
 			placeId = game.PlaceId,
 			folder = OPTIONS.AssetFolder,
+			skipOfficialAssets = OPTIONS.SkipOfficialAssets == true,
 			assets = {},
 		}
 		local processed = 0
@@ -5820,7 +6707,6 @@ local function synsaveinstance(...)
 			if processed >= limit then
 				break
 			end
-			processed += 1
 			local info = refs[id]
 			local key = tostring(id)
 			local entry = {
@@ -5829,6 +6715,21 @@ local function synsaveinstance(...)
 				count = info.count,
 				references = info.references,
 			}
+			local official, officialReason = isOfficialAsset(id)
+			if official then
+				entry.status = "skipped_official"
+				entry.reason = "Roblox official asset"
+				if type(officialReason) == "string" and officialReason ~= "cache" and officialReason ~= "checkpoint" and officialReason ~= "known" then
+					entry.creator = officialReason
+				end
+				SaveStats.assetsSkipped = (SaveStats.assetsSkipped or 0) + 1
+				manifest.assets[key] = entry
+				if processed % 10 == 0 then
+					saveCheckpoint(false)
+				end
+				continue
+			end
+			processed += 1
 			local existing = checkpointData.assets and checkpointData.assets[key]
 			if existing and existing.status == "ok" and existing.file then
 				entry.status = "cached"
@@ -5883,7 +6784,8 @@ local function synsaveinstance(...)
 			local locRaw = jsonEncodeSafe(localizer)
 			if locRaw then safeWriteFile("asset_localizer.json", locRaw) end
 		end
-		dbg("[assets] found", #ids, "downloaded", SaveStats.assetsDownloaded, "failed", SaveStats.assetsFailed)
+		HSI.writeAssetLockfile(manifest)
+		dbg("[assets] found", #ids, "downloaded", SaveStats.assetsDownloaded, "failed", SaveStats.assetsFailed, "skippedOfficial", SaveStats.assetsSkipped)
 	end
 
 	-- ===== Runtime state capture =====
@@ -6219,7 +7121,6 @@ local function synsaveinstance(...)
 		if cached ~= nil then
 			return cached or nil
 		end
-		freeModelLookupsUsed += 1
 		local fpStrings = {}
 		if type(bytecode) == "string" and #bytecode > 0 then
 			local strings = extractBytecodeStrings(bytecode)
@@ -6230,6 +7131,18 @@ local function synsaveinstance(...)
 				end
 			end
 		end
+		local fdb = HSI.loadFreeModelDb()
+		local dbEntry = fdb[cacheKey]
+		if dbEntry then
+			if type(dbEntry.source) == "string" and dbEntry.source ~= "" then
+				freeModelCache[cacheKey] = dbEntry.source
+				return dbEntry.source
+			elseif dbEntry.found == false and dbEntry.updatedAt and (os.time() - dbEntry.updatedAt) < 604800 then
+				freeModelCache[cacheKey] = false
+				return nil
+			end
+		end
+		freeModelLookupsUsed += 1
 		local queries = { name }
 		local seenQueries = { [name] = true }
 		local function addQuery(q)
@@ -6270,6 +7183,13 @@ local function synsaveinstance(...)
 			end
 		end
 		freeModelCache[cacheKey] = found or false
+		fdb[cacheKey] = {
+			source = found or nil,
+			found = found ~= nil,
+			fingerprint = fpStrings,
+			updatedAt = os.time(),
+		}
+		HSI.markFreeModelDirty()
 		return found
 	end
 
@@ -6306,8 +7226,20 @@ local function synsaveinstance(...)
 				RequestStreamingRegions = OPTIONS.RequestStreamingRegions == true,
 				SaveHiddenServices = OPTIONS.SaveHiddenServices == true,
 				ExportProject = OPTIONS.ExportProject == true,
+				SkipOfficialAssets = OPTIONS.SkipOfficialAssets == true,
+				RequireGraph = OPTIONS.RequireGraph == true,
+				LoaderDiscovery = OPTIONS.LoaderDiscovery == true,
+				RuntimeTimeline = OPTIONS.RuntimeTimeline == true,
+				PropertyHistory = OPTIONS.PropertyHistory == true,
+				RecoveryReport = OPTIONS.RecoveryReport == true,
+				ReimportVerify = OPTIONS.ReimportVerify == true,
+				AssetLockfile = OPTIONS.AssetLockfile == true,
+				FreeModelFingerprintDb = OPTIONS.FreeModelFingerprintDb == true,
+				PortableBundle = OPTIONS.PortableBundle == true,
+				HiddenServicesArchive = OPTIONS.HiddenServicesArchive == true,
 			},
 		}
+		report.reimport = HSI.writeReimportReport(savedFile)
 		local fileInfo = {}
 		if type(isfile) == "function" then
 			local okF, exists = pcall(isfile, savedFile)
@@ -6335,6 +7267,7 @@ local function synsaveinstance(...)
 	local ProjectSourcesLimit = 1500
 	local function scanSourceGraph(source)
 		local info = { requires = {}, services = {}, remotes = {}, children = {}, assetIds = {} }
+		info.resolvedRequires = {}
 		if type(source) ~= "string" then
 			return info
 		end
@@ -6381,6 +7314,21 @@ local function synsaveinstance(...)
 			return script:GetFullName()
 		end)
 		local info = scanSourceGraph(source)
+		if OPTIONS.RequireGraph and type(source) == "string" then
+			local resolved = {}
+			for _, expr in ipairs(info.requires) do
+				local target, how = HSI.resolveRequireExpr(script, expr)
+				if target then
+					resolved[#resolved + 1] = { expression = expr, target = target, method = how }
+				else
+					resolved[#resolved + 1] = { expression = expr, target = nil, method = "unresolved" }
+				end
+			end
+			info.resolvedRequires = resolved
+		end
+		if type(source) == "string" then
+			HSI.scanLoaderScript(okN and full or tostring(script), source, script.ClassName)
+		end
 		local status = "ok"
 		if type(source) ~= "string" or source == "" then
 			status = "none"
@@ -6401,6 +7349,7 @@ local function synsaveinstance(...)
 			remotes = info.remotes,
 			children = info.children,
 			assetIds = info.assetIds,
+			resolvedRequires = info.resolvedRequires,
 		}
 		if OPTIONS.ExportProject and #ProjectSources < ProjectSourcesLimit and type(source) == "string" and source ~= "" then
 			ProjectSources[#ProjectSources + 1] = {
@@ -6426,6 +7375,39 @@ local function synsaveinstance(...)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.ScriptGraphFile))
 			safeWriteFile(OPTIONS.ScriptGraphFile, raw)
+		end
+	end
+	function HSI.HSI.writeRequireGraph()
+		if not OPTIONS.RequireGraph then
+			return
+		end
+		local nodes, edges = {}, {}
+		for _, item in ipairs(ScriptGraphData) do
+			local resolved = item.resolvedRequires or {}
+			nodes[#nodes + 1] = {
+				path = item.path,
+				name = item.name,
+				className = item.className,
+				status = item.status,
+				requireCount = #resolved,
+			}
+			for _, req in ipairs(resolved) do
+				if req.target then
+					edges[#edges + 1] = { from = item.path, to = req.target, expression = req.expression, method = req.method }
+				end
+			end
+		end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			nodeCount = #nodes,
+			edgeCount = #edges,
+			nodes = nodes,
+			edges = edges,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.RequireGraphFile or "require_graph.json"))
+			safeWriteFile(OPTIONS.RequireGraphFile or "require_graph.json", raw)
 		end
 	end
 
@@ -6472,6 +7454,42 @@ local function synsaveinstance(...)
 		if projRaw then
 			safeWriteFile(root .. "/default.project.json", projRaw)
 		end
+		if OPTIONS.PortableBundle then
+			local bundleSources = {}
+			for _, item in ipairs(ProjectSources) do
+				bundleSources[#bundleSources + 1] = {
+					path = item.path,
+					name = item.name,
+					className = item.className,
+					status = item.status,
+					source = item.source,
+				}
+			end
+			local bundle = {
+				format = "HyperSaveInstancePortableBundle",
+				version = 1,
+				generatedAt = os.time(),
+				placeId = game.PlaceId,
+				placeVersion = game.PlaceVersion,
+				options = {
+					AllInOne = OPTIONS.AllInOne,
+					OneToOne = OPTIONS.OneToOne,
+					AIFixMode = OPTIONS.AIFixMode,
+					SaveAssets = OPTIONS.SaveAssets,
+					SkipOfficialAssets = OPTIONS.SkipOfficialAssets,
+				},
+				stats = SaveStats,
+				scriptGraph = { scripts = ScriptGraphData },
+				sources = bundleSources,
+				manifest = manifestEntries,
+			}
+			local bundleRaw = jsonEncodeSafe(bundle)
+			if bundleRaw then
+				local bundleFile = OPTIONS.PortableBundleFile or (root .. "/hyper_project_bundle.json")
+				ensureFolder(folderOf(bundleFile))
+				safeWriteFile(bundleFile, bundleRaw)
+			end
+		end
 	end
 
 	-- ===== Streaming region forcing =====
@@ -6489,6 +7507,9 @@ local function synsaveinstance(...)
 			return
 		end
 		local points = {}
+		local beforeDesc = 0
+		local okBefore, beforeList = pcall(function() return workspace:GetDescendants() end)
+		if okBefore and type(beforeList) == "table" then beforeDesc = #beforeList end
 		local okCam, cam = pcall(function()
 			return workspace.CurrentCamera
 		end)
@@ -6515,11 +7536,18 @@ local function synsaveinstance(...)
 				end
 			end
 		end
-		for _, pos in points do
-			pcall(workspace.RequestStreamAroundAsync, workspace, pos, 2)
+		HSI.streaming.ensure()
+		for i, pos in points do
+			local okReq = pcall(workspace.RequestStreamAroundAsync, workspace, pos, 2)
+			HSI.streaming.addPoint(i, pos, okReq)
 			task.wait(0.05)
 		end
 		pcall(task.wait, 1)
+		local afterDesc = 0
+		local okAfter, afterList = pcall(function() return workspace:GetDescendants() end)
+		if okAfter and type(afterList) == "table" then afterDesc = #afterList end
+		HSI.streaming.finish(#points, beforeDesc, afterDesc)
+		HSI.writeStreamingRegions()
 	end
 
 	-- ===== Remote schema capture (hook) =====
@@ -6597,6 +7625,26 @@ local function synsaveinstance(...)
 		end
 		local list = {}
 		for key, entry in RemoteSchemaData do
+			local argTypes = {}
+			local maxArgs = 0
+			for idx in pairs(entry.argTypes or {}) do
+				if type(idx) == "number" and idx > maxArgs then maxArgs = idx end
+			end
+			for i = 1, maxArgs do
+				local types = {}
+				for t, count in pairs(entry.argTypes[i] or {}) do
+					types[#types + 1] = tostring(t) .. "x" .. tostring(count)
+				end
+				table.sort(types)
+				argTypes[i] = table.concat(types, "|")
+			end
+			entry.argSignature = table.concat(argTypes, ", ")
+			local stubLines = {
+				"-- Remote: " .. tostring(entry.name) .. " (" .. tostring(entry.className) .. ")",
+				"-- Method: " .. tostring(entry.method) .. " | calls: " .. tostring(entry.calls),
+				"-- Argument types: " .. (#argTypes > 0 and table.concat(argTypes, ", ") or "(unknown)"),
+			}
+			entry.stub = table.concat(stubLines, "\n")
 			list[#list + 1] = entry
 		end
 		table.sort(list, function(a, b)
@@ -6612,6 +7660,30 @@ local function synsaveinstance(...)
 			ensureFolder(folderOf(OPTIONS.RemoteSchemaFile or "remote_schema.json"))
 			safeWriteFile(OPTIONS.RemoteSchemaFile or "remote_schema.json", raw)
 		end
+		local md = {
+			"# HyperSaveInstance Remote Protocol Reconstruction",
+			"",
+			"- Place ID: " .. tostring(game.PlaceId),
+			"- Remotes observed: " .. tostring(#list),
+			"",
+			"## Observed remote calls",
+		}
+		for _, entry in ipairs(list) do
+			md[#md + 1] = "### `" .. tostring(entry.name) .. "` — `" .. tostring(entry.method) .. "`"
+			md[#md + 1] = "- Class: " .. tostring(entry.className)
+			md[#md + 1] = "- Calls observed: " .. tostring(entry.calls)
+			md[#md + 1] = "- Argument signature: " .. (entry.argSignature ~= "" and entry.argSignature or "(none)")
+			if type(entry.sampleArgs) == "table" then
+				for idx, sample in pairs(entry.sampleArgs) do
+					md[#md + 1] = "- Sample arg " .. tostring(idx) .. ": `" .. tostring(sample) .. "`"
+				end
+			end
+			md[#md + 1] = "```luau"
+			md[#md + 1] = entry.stub
+			md[#md + 1] = "```"
+			md[#md + 1] = ""
+		end
+		safeWriteFile("remote_protocol.md", table.concat(md, "\n"))
 		if RemoteSchemaHooked and RemoteSchemaOldNamecall and type(hookmetamethod) == "function" then
 			pcall(hookmetamethod, game, "__namecall", RemoteSchemaOldNamecall)
 		end
@@ -6986,6 +8058,7 @@ local function synsaveinstance(...)
 				recoveredSource = nil -- Emitted as the executable source instead of a comment block
 				SaveStats.scriptsDecompiled += 1
 				SaveStats.scriptsServerRecovered += 1
+				HSI.recordRecovery(instance, "recovered", "source_asset", nil, serverBytecode, { assetId = recoveredAssetId })
 			else
 				if getbytecode then
 					local okB, bc = getbytecode(instance)
@@ -7008,6 +8081,7 @@ local function synsaveinstance(...)
 						SaveStats.scriptsRecoveredByRemote += 1
 						SaveStats.scriptsDecompiled += 1
 						serverStatus = "remote"
+						HSI.recordRecovery(instance, "remote", "remote_decompile", nil, serverBytecode)
 					else
 						local ai = aiRepairSource(instance, serverBytecode, "server script bytecode")
 						if type(ai) == "string" and ai ~= "" then
@@ -7016,18 +8090,22 @@ local function synsaveinstance(...)
 							SaveStats.scriptsRecoveredByAI += 1
 							SaveStats.scriptsDecompiled += 1
 							serverStatus = "ai_external"
+							HSI.recordRecovery(instance, "ai_external", "ai", nil, serverBytecode)
 						else
 							serverReason = "server script bytecode present but decompile failed"
 							SaveStats.scriptsFailed += 1
+							SaveStats.scriptsServerStub = (SaveStats.scriptsServerStub or 0) + 1
+							local stub = HSI.serverScriptStub(instance, serverBytecode, serverReason)
 							if AIEnabled then
-								value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled\n\n--[[ AI Fix Mode analysis:\n"
+								value = stub .. "\n\n--[[ AI Fix Mode analysis:\n"
 									.. analyzeScriptLocally(instance, nil, serverBytecode, serverReason)
 									.. "\n]]"
 								serverStatus = "ai_analysis"
 							else
-								value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled"
-								serverStatus = "failed"
+								value = stub
+								serverStatus = "stub"
 							end
+							HSI.recordRecovery(instance, serverStatus, "heuristic_stub", serverReason, serverBytecode)
 						end
 					end
 				else
@@ -7038,18 +8116,22 @@ local function synsaveinstance(...)
 						SaveStats.scriptsServerRecovered += 1
 						SaveStats.scriptsDecompiled += 1
 						serverStatus = "free_model"
+						HSI.recordRecovery(instance, "free_model", "free_model", nil, serverBytecode)
 					else
 						serverReason = "server script source not available client-side"
 						SaveStats.scriptsFailed += 1
+						SaveStats.scriptsServerStub = (SaveStats.scriptsServerStub or 0) + 1
+						local stub = HSI.serverScriptStub(instance, nil, serverReason)
 						if AIEnabled then
-							value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save\n\n--[[ AI Fix Mode analysis:\n"
+							value = stub .. "\n\n--[[ AI Fix Mode analysis:\n"
 								.. analyzeScriptLocally(instance, nil, nil, serverReason)
 								.. "\n]]"
 							serverStatus = "ai_analysis"
 						else
-							value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
-							serverStatus = "failed"
+							value = stub
+							serverStatus = "stub"
 						end
+						HSI.recordRecovery(instance, serverStatus, "heuristic_stub", serverReason, nil)
 					end
 				end
 			end
@@ -7062,6 +8144,23 @@ local function synsaveinstance(...)
 					value = output .. value
 				end
 			end
+			local recStatus, recMethod = "ok", "source"
+			if recoveredAssetId then
+				recStatus, recMethod = "recovered", "source_asset"
+			elseif type(value) == "string" then
+				if string.find(value, "Recovered via remote decompiler", 1, true) then
+					recStatus, recMethod = "remote", "remote_decompile"
+				elseif string.find(value, "Recovered from free model", 1, true) then
+					recStatus, recMethod = "free_model", "free_model"
+				elseif string.find(value, "Reconstructed by AI Fix Mode", 1, true) then
+					recStatus, recMethod = "ai_external", "ai"
+				elseif string.find(value, "Failed to decompile", 1, true) then
+					recStatus, recMethod = (AIEnabled and "ai_analysis" or "failed"), (AIEnabled and "heuristic_analysis" or "decompile")
+				elseif string.find(value, "The Script is Empty", 1, true) then
+					recStatus, recMethod = "ok", "empty"
+				end
+			end
+			HSI.recordRecovery(instance, recStatus, recMethod, nil, nil)
 		end
 
 		recordScriptGraph(instance, value)
@@ -8134,14 +9233,24 @@ local function synsaveinstance(...)
 			register_extra("Players", service.Players)
 		end
 
-		if OPTIONS.SaveHiddenServices then
-			for _, serviceName in ipairs({ "ServerStorage", "ServerScriptService" }) do
+		if OPTIONS.SaveHiddenServices or OPTIONS.LoaderDiscovery then
+			for _, serviceName in ipairs({ "ServerStorage", "ServerScriptService", "ReplicatedStorage", "ReplicatedFirst", "StarterPlayer", "StarterGui", "StarterPack" }) do
 				local okSvc, svc = pcall(game.GetService, game, serviceName)
 				if okSvc and svc and typeof(svc) == "Instance" then
 					local okCh, children = pcall(function()
 						return svc:GetChildren()
 					end)
-					if okCh and type(children) == "table" and #children == 0 then
+					if okCh and type(children) == "table" and #children > 0 then
+						local accessible = {}
+						for _, child in ipairs(children) do
+							if typeof(child) == "Instance" then
+								accessible[#accessible + 1] = child
+							end
+						end
+						if #accessible > 0 then
+							register_extra(serviceName .. " (Accessible Contents)", accessible)
+						end
+					elseif OPTIONS.SaveHiddenServices and (serviceName == "ServerStorage" or serviceName == "ServerScriptService") then
 						local placeholder = Instance.new("Folder")
 						placeholder.Name = serviceName
 						local note = Instance.new("StringValue", placeholder)
@@ -8382,6 +9491,13 @@ local function synsaveinstance(...)
 		end
 
 		-- One collect over the main roots plus every extra's roots.
+		local propertyHistoryBaseline = nil
+		if OPTIONS.PropertyHistory then
+			propertyHistoryBaseline = HSI.capturePropertySnapshot()
+		end
+		if OPTIONS.RuntimeTimeline then
+			HSI.captureTimelineSnapshot("before_save")
+		end
 		forceStreamingRegions()
 		installRemoteSchemaCapture()
 
@@ -8393,6 +9509,9 @@ local function synsaveinstance(...)
 		end
 
 		local ctx = collect(allRoots)
+		if OPTIONS.RuntimeTimeline then
+			HSI.captureTimelineSnapshot("after_collect")
+		end
 		progressTotal = ctx.instCount  -- total instances; drives progress bar + ETA
 		progressDone  = 0
 		dbg("[save_game] collected", tostring(ctx.instCount), "instances in",
@@ -8460,8 +9579,11 @@ local function synsaveinstance(...)
 		ctx.mainRoots = mainRoots
 
 		-- 10x enhanced stages: runtime snapshot, asset download, checkpoint
+		markCheckpointStage("collect", { instances = ctx.instCount })
 		captureRuntimeState(ctx)
+		markCheckpointStage("runtime_capture", { captured = SaveStats.runtimeCaptured })
 		saveAllAssets(ctx)
+		markCheckpointStage("assets", { downloaded = SaveStats.assetsDownloaded, skippedOfficial = SaveStats.assetsSkipped })
 		saveCheckpoint(false)
 
 		local chunks = OPTIONS.Binary and emitBinary(ctx) or emitXML(ctx)
@@ -8535,11 +9657,26 @@ local function synsaveinstance(...)
 		-- 10x enhanced post-save outputs
 		flushBytecodeManifest()
 		writeScriptGraph()
+		HSI.writeRequireGraph()
+		HSI.writeLoaderDiscovery()
 		writeProjectExport()
 		writeClosureSnapshot()
 		writeRemoteSchema()
+		HSI.writeHiddenServicesArchive(ctx)
+		HSI.writePropertyHistory(propertyHistoryBaseline)
+		if OPTIONS.RuntimeTimeline then
+			HSI.captureTimelineSnapshot("after_save")
+			HSI.writeRuntimeTimeline()
+		end
+		HSI.writeRecoveryReport()
+		HSI.saveFreeModelDb(true)
+		HSI.writeStreamingRegions()
 		runAISummary(ctx, placename)
 		writeVerification(ctx, placename)
+		if OPTIONS.ReimportVerify and not OPTIONS.Verify then
+			HSI.writeReimportReport(placename)
+		end
+		markCheckpointStage("post_save", { savedFile = placename, bytes = totalsize })
 		saveCheckpoint(true)
 	end
 

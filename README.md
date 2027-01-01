@@ -119,8 +119,38 @@ Sources live in `src/RemoteSpy.lua` and `src/BashTools.lua` and are embedded int
   - **Caps** — executor API capability panel (available vs missing globals)
   - **Hooks** — hook manager UI reading `getgenv().BashDexHooks` / `BashDexRegisterHook`, enable/disable/remove hooks
   - **Players** — player list with teleport/copy, remote and attributes/tags world scan, plugin file list
-  - Toolbar **Save All (All-In-One)**, **Full 1:1 Investigation** (save + categorized security scan -> `bashdex/investigation_report.json`), and **Load Results**
+    - Toolbar **Save All (All-In-One)**, **Full 1:1 Investigation** (save + categorized security scan -> `bashdex/investigation_report.json`), and **Load Results**
+- **Bash Suite** (`src/BashSuite.lua` -> `bashdex/plugins/BashSuite.lua`) — advanced pentesting + workspace QoL plugin:
+  - **Fuzzer** — select/collect remotes and send mutated argument values, logs to `bashdex/fuzzer_log.json`
+  - **Replay** — capture outgoing remote calls, save named sequences to `bashdex/replay_library.json`, replay them
+  - **Tracer** — hooks `__namecall`, `__index`, `__newindex` call tracer with live log
+  - **Watch** — property watcher for chosen instance paths/properties
+  - **Creator** — create/clone instances with editable properties
+  - **Closures** — GC closure dumper (source/line/upvalues/constants) and call selected closure
+  - **Network** — request/http_request traffic monitor (`bashdex/network_log.json`)
+  - **Differ** — LCS line diff between two files/dumps (`bashdex/last_diff.txt`)
+  - **Security** — security checklist scanner, anti-tamper detector, script hash registry (`bashdex/security_report.json/.md`, `bashdex/script_hash_registry.json`)
+  - **Bookmarks** — persistent bookmarks (`bashdex/bookmarks.json`)
+  - **Palette** — `Ctrl+P` command palette for scripts, remotes, players, bookmarks, dump files
+  - **Plugins** — plugin marketplace installer/updater with `bashdex/plugins/registry.json`
+  - **Tools** — dark red/black theme presets (High Contrast, Crimson), Markdown+HTML report export, persistent tab/window state (`bashdex/bash_suite_state.json`), crash-safe autosave (`bashdex/bashdex_autosave.json`)
 - **Explorer context tools** — Save to File (HyperSaveInstance), Block/Unblock Remote, Save Script/Bytecode, Dump Functions, Teleport To, View Script, Fire ClickDetector/ProximityPrompt/TouchTransmitter, Refresh/Hide Nil Instances
+
+### HyperSaveInstance 1:1 Recovery Additions
+- **Official asset filter** — `SkipOfficialAssets = true` (default) checks Roblox asset metadata and skips Roblox-created assets (Creator Id 1 / name `Roblox`) plus known engine defaults; manifest marks them `skipped_official`, stats report `skipped official`.
+- **Deep require graph** — `RequireGraph` resolves `require()` expressions to script paths -> `require_graph.json`
+- **Loader discovery** — `LoaderDiscovery` detects Knit/Flamework/Aero/Matter/Fusion/ProfileService/etc and accessible hidden service contents -> `loader_discovery.json`; accessible `ServerStorage`/`ServerScriptService`/etc children are included automatically
+- **Server script stubs** — heuristic stub comments with inferred purpose, bytecode string clues, child remotes/modules when server source is unavailable
+- **Recovery report** — `RecoveryReport` per-script method/status/confidence -> `recovery_report.json`
+- **Runtime timeline & property history** — `RuntimeTimeline` -> `runtime_capture_timeline.json`; `PropertyHistory` -> `property_history.json`
+- **Asset lockfile & free-model fingerprint DB** — `AssetLockfile` -> `asset_lockfile.json`; `FreeModelFingerprintDb` persists `hyper_cache/free_model_fingerprints.json`
+- **Bytecode archive metadata** — bytecode manifest now records `scriptName`, `runContext`, `sourceAssetId`, `parent`, `archivedAt`
+- **Remote protocol reconstruction** — `remote_protocol.md` + per-remote stubs generated with `remote_schema.json`
+- **Streaming explorer** — `RequestStreamingRegions` records points/counts -> `streaming_regions.json`
+- **Hidden/nil archive** — `HiddenServicesArchive` -> `hidden_services_archive.json`
+- **Re-import verifier** — `ReimportVerify` -> `reimport_report.json` (also embedded in verification)
+- **Portable bundle** — `PortableBundle` -> `export_project/hyper_project_bundle.json`
+- **Checkpoint stages** — checkpoint records collect/runtime/assets/post_save stages for resume/diff
 
 ## Usage
 ```lua

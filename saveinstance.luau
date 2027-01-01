@@ -3838,6 +3838,49 @@ local function synsaveinstance(...)
 		UseUGCValidationService = true, -- false = never use UGCValidationService as hidden-property fallback (gethiddenproperty still works)
 		Debug = false, -- true = write detailed diagnostic log to saveinstance-debug.txt
 
+		-- ===== 10x Enhanced features =====
+		OneToOne = false, -- true (or mode = "1:1") = exhaustive save: enables every recovery feature (slower)
+		AIMode = false, -- true or { ApiKey = "...", Model = "...", Endpoint = "...", Provider = "openai"|"gemini" }
+		AIProvider = "openai",
+		AIEndpoint = "", -- empty = provider default
+		AIModel = "", -- empty = provider default
+		AIApiKey = false, -- never hardcoded; pass via Options
+		AITimeout = 45,
+		AIMaxRequests = 50,
+		AIMaxTokens = 2048,
+		AIFixFailedDecompiles = true,
+		AISummary = true,
+		AISummaryFile = "ai_summary.md",
+
+		RemoteDecompile = true, -- fallback to lua.expert API when local decompiler fails
+		RemoteDecompileUrl = "https://api.lua.expert/v1/decompile",
+		RemoteDecompileTimeout = 20,
+		RemoteDecompileMaxRequests = 200,
+
+		SaveAssets = false, -- download referenced rbxassetid assets to AssetFolder
+		AssetFolder = "assets",
+		AssetTimeout = 20,
+		MaxAssets = 1000,
+		AssetManifestFile = "assets_manifest.json",
+
+		SaveBytecodeFiles = false, -- write raw .luac bytecode per script
+		BytecodeFolder = "bytecode",
+		BytecodeManifestFile = "bytecode_manifest.json",
+
+		RuntimeCapture = false, -- write runtime_capture.json (attributes, tags, remotes, modules, players)
+		RuntimeCaptureFile = "runtime_capture.json",
+
+		ServerRecovery = false, -- best-effort recovery of server scripts (asset source, bytecode, free models)
+		FreeModelLookup = false, -- search Roblox catalog models by script name to recover missing scripts
+		FreeModelMaxLookups = 20,
+
+		Verify = false, -- write save_verification.json report
+		VerificationFile = "save_verification.json",
+
+		Checkpoint = false, -- periodically save decompile/asset progress
+		Resume = false, -- load previous checkpoint for this place
+		CheckpointFile = "ussi_checkpoint.json",
+
 		IsolateLocalPlayer = false, --  #service.StarterGui:GetChildren() == 0
 		IsolateLocalPlayerCharacter = false,
 		IsolatePlayers = false,
@@ -3901,6 +3944,12 @@ local function synsaveinstance(...)
 			ShowProgress = "ShowStatus",
 			StatusText = "ShowStatus",
 			timeout = "DecompileTimeout",
+			AI = "AIMode",
+			OneToOneMode = "OneToOne",
+			SaveServerScripts = "ServerRecovery",
+			RuntimeState = "RuntimeCapture",
+			DownloadAssets = "SaveAssets",
+			SaveBytecodeToFiles = "SaveBytecodeFiles",
 		},
 		OptionsAliasesInverse = {
 			DisableCompression = "CompressionMode",
@@ -4039,6 +4088,90 @@ local function synsaveinstance(...)
 
 		if directInstances and SaveInstanceOptions_valid.mode == nil then
 			OPTIONS.mode = "invalidmode"
+		end
+	end
+
+	-- ===== Enhanced options normalization =====
+	do
+		local rawMode = type(OPTIONS.mode) == "string" and string.lower(OPTIONS.mode) or ""
+		local oneToOne = OPTIONS.OneToOne == true
+			or rawMode == "1:1"
+			or rawMode == "1to1"
+			or rawMode == "onetoone"
+			or rawMode == "one-to-one"
+		if oneToOne then
+			OPTIONS.OneToOne = true
+			local function enable(name, value)
+				if SaveInstanceOptions_valid[name] == nil then
+					OPTIONS[name] = value
+				end
+			end
+			enable("Decompile", true)
+			enable("SaveBytecode", true)
+			enable("SaveBytecodeFiles", true)
+			enable("NilInstances", true)
+			enable("SaveAssets", true)
+			enable("RuntimeCapture", true)
+			enable("ServerRecovery", true)
+			enable("FreeModelLookup", true)
+			enable("Verify", true)
+			enable("Checkpoint", true)
+			enable("RecoverScriptsFromAssets", true)
+			enable("ReadMe", true)
+			enable("RemoteDecompile", true)
+			if
+				SaveInstanceOptions_valid.mode == nil
+				or rawMode == "1:1"
+				or rawMode == "1to1"
+				or rawMode == "onetoone"
+				or rawMode == "one-to-one"
+			then
+				OPTIONS.mode = "full"
+			end
+		end
+
+		if type(OPTIONS.AIMode) == "table" then
+			local cfg = OPTIONS.AIMode
+			OPTIONS.AIMode = true
+			local cfgMap = {
+				apikey = "AIApiKey",
+				api_key = "AIApiKey",
+				key = "AIApiKey",
+				endpoint = "AIEndpoint",
+				url = "AIEndpoint",
+				model = "AIModel",
+				provider = "AIProvider",
+				timeout = "AITimeout",
+				maxrequests = "AIMaxRequests",
+				maxtokens = "AIMaxTokens",
+				fixfailed = "AIFixFailedDecompiles",
+				fixfaileddecompiles = "AIFixFailedDecompiles",
+				summary = "AISummary",
+				summaryfile = "AISummaryFile",
+			}
+			for k, v in cfg do
+				if type(k) == "string" then
+					local lk = string.lower(k)
+					local optName = cfgMap[lk] or OPTIONS_lowercase[lk]
+					if optName and optName ~= "AIMode" then
+						OPTIONS[optName] = v
+					end
+				end
+			end
+		end
+
+		local provider = string.lower(tostring(OPTIONS.AIProvider or "openai"))
+		if type(OPTIONS.AIEndpoint) ~= "string" or OPTIONS.AIEndpoint == "" then
+			if provider == "gemini" then
+				OPTIONS.AIEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
+					.. tostring(OPTIONS.AIModel ~= "" and OPTIONS.AIModel or "gemini-2.0-flash")
+					.. ":generateContent"
+			else
+				OPTIONS.AIEndpoint = "https://api.openai.com/v1/chat/completions"
+			end
+		end
+		if type(OPTIONS.AIModel) ~= "string" or OPTIONS.AIModel == "" then
+			OPTIONS.AIModel = provider == "gemini" and "gemini-2.0-flash" or "gpt-4o-mini"
 		end
 	end
 
@@ -4688,6 +4821,1000 @@ local function synsaveinstance(...)
 		end
 	end
 
+	-- ===== 10x Enhanced feature helpers =====
+	local SaveStats = {
+		startedAt = os.time(),
+		scriptsTotal = 0,
+		scriptsDecompiled = 0,
+		scriptsFailed = 0,
+		scriptsRecoveredFromAsset = 0,
+		scriptsRecoveredFromFreeModel = 0,
+		scriptsRecoveredByAI = 0,
+		scriptsRecoveredByRemote = 0,
+		scriptsServer = 0,
+		scriptsServerRecovered = 0,
+		bytecodeSaved = 0,
+		assetsFound = 0,
+		assetsDownloaded = 0,
+		assetsFailed = 0,
+		nilInstances = 0,
+		runtimeCaptured = false,
+		aiRequests = 0,
+		remoteDecompileRequests = 0,
+		errors = {},
+	}
+	local function recordError(where, err)
+		if #SaveStats.errors < 50 then
+			SaveStats.errors[#SaveStats.errors + 1] = tostring(where) .. ": " .. tostring(err)
+		end
+		dbg("[error]", where, err)
+	end
+
+	local makefolder = makefolder or make_folder
+	local function ensureFolder(path)
+		if not makefolder or type(path) ~= "string" or path == "" or path == "." then
+			return
+		end
+		local cur = ""
+		for part in string.gmatch(path, "[^/\\]+") do
+			cur = cur == "" and part or (cur .. "/" .. part)
+			pcall(makefolder, cur)
+		end
+	end
+	local function folderOf(path)
+		if type(path) ~= "string" then
+			return ""
+		end
+		return string.match(path, "^(.*)[/\\][^/\\]+$") or ""
+	end
+	local function safeWriteFile(path, data)
+		if not writefile then
+			return false
+		end
+		local ok = pcall(writefile, path, data)
+		if not ok then
+			recordError("writefile " .. tostring(path), "failed")
+		end
+		return ok
+	end
+	local function jsonEncodeSafe(tbl)
+		local ok, res = pcall(service.HttpService.JSONEncode, service.HttpService, tbl)
+		return ok and res or nil
+	end
+	local function jsonDecodeSafe(str)
+		if type(str) ~= "string" or str == "" then
+			return nil
+		end
+		local ok, res = pcall(service.HttpService.JSONDecode, service.HttpService, str)
+		return ok and res or nil
+	end
+	local function mul32(a, b)
+		local al, ah = a % 65536, math.floor(a / 65536)
+		local bl, bh = b % 65536, math.floor(b / 65536)
+		return (al * bl + ((ah * bl + al * bh) % 65536) * 65536) % 4294967296
+	end
+	local function hashBytes(s)
+		local h = 2166136261
+		for i = 1, #s do
+			h = mul32(bit32.bxor(h, string.byte(s, i)), 16777619)
+		end
+		return string.format("%08x", h)
+	end
+
+	local HttpRequest = request or http_request
+	if not HttpRequest then
+		local ok, v = pcall(function()
+			return (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request)
+		end)
+		if ok and type(v) == "function" then
+			HttpRequest = v
+		end
+	end
+	local function httpRequestSync(options, timeout)
+		if not HttpRequest then
+			return nil, "executor has no HTTP request function"
+		end
+		local settled, outcome = false, nil
+		task.spawn(function()
+			local ok, res = pcall(HttpRequest, options)
+			settled = true
+			outcome = { ok = ok, res = res }
+		end)
+		local deadline = os.clock() + (timeout or 20)
+		while not settled and os.clock() < deadline do
+			task.wait(0.05)
+		end
+		if not settled then
+			return nil, "timeout"
+		end
+		if not outcome.ok then
+			return nil, tostring(outcome.res)
+		end
+		return outcome.res
+	end
+	local function responseBody(res)
+		if type(res) == "table" then
+			if type(res.Body) == "string" then
+				return res.Body
+			end
+			if type(res.body) == "string" then
+				return res.body
+			end
+		elseif type(res) == "string" then
+			return res
+		end
+		return nil
+	end
+	local function responseStatus(res)
+		if type(res) == "table" then
+			return tonumber(res.StatusCode or res.status)
+		end
+		return nil
+	end
+
+	-- ===== AI Mode =====
+	local AIEnabled = OPTIONS.AIMode == true
+	local AIProvider = string.lower(tostring(OPTIONS.AIProvider or "openai"))
+	local AIRequestsUsed = 0
+	local AIWarned = false
+	local function aiCanUse()
+		if not AIEnabled then
+			return false
+		end
+		if not HttpRequest then
+			if not AIWarned then
+				AIWarned = true
+				warn("[USI AI] disabled: executor has no HTTP request function")
+			end
+			return false
+		end
+		if not OPTIONS.AIApiKey or OPTIONS.AIApiKey == "" or OPTIONS.AIApiKey == false then
+			if not AIWarned then
+				AIWarned = true
+				warn('[USI AI] disabled: set AIMode = { ApiKey = "..." } or AIApiKey')
+			end
+			return false
+		end
+		if (OPTIONS.AIMaxRequests or 0) > 0 and AIRequestsUsed >= OPTIONS.AIMaxRequests then
+			return false
+		end
+		return true
+	end
+	local function aiChat(userPrompt, systemPrompt, maxTokens)
+		if not aiCanUse() then
+			return nil
+		end
+		AIRequestsUsed += 1
+		SaveStats.aiRequests += 1
+		local body
+		if AIProvider == "gemini" then
+			body = {
+				contents = {
+					{
+						role = "user",
+						parts = { { text = (systemPrompt and (systemPrompt .. "\n\n") or "") .. userPrompt } },
+					},
+				},
+				generationConfig = {
+					temperature = 0.1,
+					maxOutputTokens = maxTokens or OPTIONS.AIMaxTokens or 2048,
+				},
+			}
+		else
+			local messages = {}
+			if systemPrompt then
+				messages[#messages + 1] = { role = "system", content = systemPrompt }
+			end
+			messages[#messages + 1] = { role = "user", content = userPrompt }
+			body = {
+				model = OPTIONS.AIModel,
+				messages = messages,
+				temperature = 0.1,
+				max_tokens = maxTokens or OPTIONS.AIMaxTokens or 2048,
+			}
+		end
+		local bodyJson = jsonEncodeSafe(body)
+		if not bodyJson then
+			return nil
+		end
+		local headers = { ["Content-Type"] = "application/json" }
+		if AIProvider == "gemini" then
+			headers["x-goog-api-key"] = tostring(OPTIONS.AIApiKey)
+		else
+			headers["Authorization"] = "Bearer " .. tostring(OPTIONS.AIApiKey)
+		end
+		local res, err = httpRequestSync(
+			{ Url = OPTIONS.AIEndpoint, Method = "POST", Headers = headers, Body = bodyJson },
+			OPTIONS.AITimeout or 45
+		)
+		if not res then
+			recordError("AI request", err)
+			return nil
+		end
+		local status = responseStatus(res)
+		local raw = responseBody(res)
+		if status and status ~= 200 then
+			recordError("AI HTTP " .. tostring(status), tostring(raw):sub(1, 200))
+			return nil
+		end
+		local decoded = jsonDecodeSafe(raw)
+		if type(decoded) ~= "table" then
+			recordError("AI decode", "invalid JSON response")
+			return nil
+		end
+		if AIProvider == "gemini" then
+			local cand = decoded.candidates and decoded.candidates[1]
+			local parts = cand and cand.content and cand.content.parts
+			if parts then
+				local chunks = {}
+				for _, p in parts do
+					if type(p.text) == "string" then
+						chunks[#chunks + 1] = p.text
+					end
+				end
+				if #chunks > 0 then
+					return table.concat(chunks)
+				end
+			end
+		else
+			local choice = decoded.choices and decoded.choices[1]
+			local msg = choice and choice.message
+			if msg and type(msg.content) == "string" then
+				return msg.content
+			end
+			if type(decoded.output_text) == "string" then
+				return decoded.output_text
+			end
+		end
+		return nil
+	end
+	local aiSourceCache = {}
+	local function aiRepairSource(script, bytecode, failedOutput)
+		if not AIEnabled or OPTIONS.AIFixFailedDecompiles == false then
+			return nil
+		end
+		if not aiCanUse() or not bytecode or bytecode == "" then
+			return nil
+		end
+		local key = hashBytes(bytecode)
+		if aiSourceCache[key] then
+			return aiSourceCache[key]
+		end
+		local name = "?"
+		pcall(function()
+			name = script:GetFullName()
+		end)
+		local encoded
+		if base64encode then
+			local okE, e = pcall(base64encode, bytecode)
+			if okE and type(e) == "string" then
+				encoded = e
+			end
+		end
+		local prompt = table.concat({
+			"Reconstruct readable Luau source code for the Roblox script below.",
+			"The local decompiler failed. Use the bytecode (base64) and any partial output.",
+			"Return ONLY the Luau source code, no markdown fences, no explanation.",
+			"Script: " .. tostring(name),
+			failedOutput and ("Partial decompiler output:\n" .. tostring(failedOutput):sub(1, 1500)) or "",
+			encoded and ("Bytecode (base64):\n" .. encoded) or "",
+		}, "\n\n")
+		local answer = aiChat(
+			prompt,
+			"You are an expert Luau decompiler. Reconstruct faithful, readable Luau source.",
+			OPTIONS.AIMaxTokens
+		)
+		if type(answer) == "string" and answer ~= "" then
+			answer = string.gsub(answer, "^```[a-zA-Z]*\n", "")
+			answer = string.gsub(answer, "\n```%s*$", "")
+			aiSourceCache[key] = answer
+			return answer
+		end
+		return nil
+	end
+	local function runAISummary(ctx, savedFile)
+		if not (AIEnabled and OPTIONS.AISummary ~= false) then
+			return
+		end
+		if not aiCanUse() then
+			return
+		end
+		local scriptList = {}
+		local maxList = 80
+		if ctx and ctx.entries then
+			for inst in ctx.entries do
+				if typeof(inst) == "Instance" and inst:IsA("LuaSourceContainer") then
+					if #scriptList < maxList then
+						local okN, full = pcall(function()
+							return inst:GetFullName()
+						end)
+						scriptList[#scriptList + 1] = inst.ClassName .. " " .. (okN and full or inst.Name)
+					end
+				end
+			end
+		end
+		local payload = {
+			placeId = game.PlaceId,
+			placeVersion = game.PlaceVersion,
+			savedFile = savedFile,
+			instanceCount = ctx and ctx.instCount or 0,
+			stats = SaveStats,
+			scripts = scriptList,
+		}
+		local prompt = "Analyze this Roblox SaveInstance result and write a concise markdown report: overview of the place, script inventory highlights, recovery issues (failed decompiles/server scripts/missing assets), and practical notes for opening the file in Roblox Studio. Do not invent facts beyond the data.\n\nDATA:\n"
+			.. (jsonEncodeSafe(payload) or "{}")
+		local answer = aiChat(
+			prompt,
+			"You are a Roblox reverse-engineering assistant. Be concise and accurate.",
+			1500
+		)
+		if type(answer) == "string" and answer ~= "" then
+			ensureFolder(folderOf(OPTIONS.AISummaryFile))
+			safeWriteFile(OPTIONS.AISummaryFile, answer)
+		end
+	end
+
+	-- ===== Remote decompile fallback (lua.expert v2) =====
+	local remoteDecompileNextSlot = 0
+	local remoteDecompileUsed = 0
+	local function remoteDecompileBytecode(bytecode)
+		if OPTIONS.RemoteDecompile == false or not HttpRequest or not base64encode then
+			return nil
+		end
+		if not bytecode or bytecode == "" then
+			return nil
+		end
+		if (OPTIONS.RemoteDecompileMaxRequests or 0) > 0 and remoteDecompileUsed >= OPTIONS.RemoteDecompileMaxRequests then
+			return nil
+		end
+		local encOk, encoded = pcall(base64encode, bytecode)
+		if not encOk or type(encoded) ~= "string" then
+			return nil
+		end
+		local body = jsonEncodeSafe({ script = encoded })
+		if not body then
+			return nil
+		end
+		remoteDecompileUsed += 1
+		SaveStats.remoteDecompileRequests += 1
+		local now = os.clock()
+		if remoteDecompileNextSlot > now then
+			task.wait(remoteDecompileNextSlot - now)
+		end
+		remoteDecompileNextSlot = math.max(now, remoteDecompileNextSlot) + 60 / 480
+		local res, err = httpRequestSync({
+			Url = OPTIONS.RemoteDecompileUrl,
+			Method = "POST",
+			Headers = { ["content-type"] = "application/json" },
+			Body = body,
+		}, OPTIONS.RemoteDecompileTimeout or 20)
+		if not res then
+			recordError("remote decompile", err)
+			return nil
+		end
+		local status = responseStatus(res)
+		local raw = responseBody(res)
+		if status and status ~= 200 then
+			return nil
+		end
+		if type(raw) ~= "string" or not raw:find("%S") or raw:match("^%s*<") then
+			return nil
+		end
+		return raw
+	end
+
+	-- ===== Checkpoint / resume =====
+	local CheckpointEnabled = OPTIONS.Checkpoint == true or OPTIONS.OneToOne == true
+	local checkpointData = {
+		placeId = game.PlaceId,
+		placeVersion = game.PlaceVersion,
+		scripts = {},
+		assets = {},
+		stages = {},
+	}
+	local checkpointLastSave = 0
+	local function loadCheckpoint()
+		if not (OPTIONS.Resume and readfile) then
+			return
+		end
+		local ok, raw = pcall(readfile, OPTIONS.CheckpointFile)
+		if not ok or type(raw) ~= "string" or raw == "" then
+			return
+		end
+		local data = jsonDecodeSafe(raw)
+		if type(data) ~= "table" then
+			return
+		end
+		if data.placeId and data.placeId ~= game.PlaceId then
+			return
+		end
+		checkpointData = data
+		checkpointData.scripts = type(checkpointData.scripts) == "table" and checkpointData.scripts or {}
+		checkpointData.assets = type(checkpointData.assets) == "table" and checkpointData.assets or {}
+		checkpointData.stages = type(checkpointData.stages) == "table" and checkpointData.stages or {}
+		dbg("[checkpoint] loaded previous progress for place", tostring(game.PlaceId))
+	end
+	local function saveCheckpoint(force)
+		if not CheckpointEnabled or not writefile then
+			return
+		end
+		local now = os.clock()
+		if not force and now - checkpointLastSave < 2 then
+			return
+		end
+		checkpointLastSave = now
+		checkpointData.placeId = game.PlaceId
+		checkpointData.placeVersion = game.PlaceVersion
+		checkpointData.updatedAt = os.time()
+		local raw = jsonEncodeSafe(checkpointData)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.CheckpointFile))
+			safeWriteFile(OPTIONS.CheckpointFile, raw)
+		end
+	end
+	loadCheckpoint()
+
+	-- ===== Bytecode files =====
+	local bytecodeManifest = {}
+	local bytecodeManifestDirty = false
+	local function writeBytecodeFile(script, bytecode)
+		if not OPTIONS.SaveBytecodeFiles or not bytecode or bytecode == "" then
+			return
+		end
+		local okN, fullName = pcall(function()
+			return script:GetFullName()
+		end)
+		fullName = okN and fullName or tostring(script)
+		if bytecodeManifest[fullName] then
+			return
+		end
+		ensureFolder(OPTIONS.BytecodeFolder)
+		local hash = hashBytes(bytecode)
+		local safeName = string.gsub(fullName, "[^%w _%-%.]", "_")
+		safeName = string.sub(safeName, 1, 120)
+		local file = OPTIONS.BytecodeFolder .. "/" .. safeName .. "_" .. hash .. ".luac"
+		if safeWriteFile(file, bytecode) then
+			bytecodeManifest[fullName] = {
+				file = file,
+				hash = hash,
+				size = #bytecode,
+				className = script.ClassName,
+			}
+			bytecodeManifestDirty = true
+			SaveStats.bytecodeSaved += 1
+		end
+	end
+	local function flushBytecodeManifest()
+		if not OPTIONS.SaveBytecodeFiles or not bytecodeManifestDirty then
+			return
+		end
+		local list = {}
+		for name, info in bytecodeManifest do
+			list[#list + 1] = {
+				name = name,
+				file = info.file,
+				hash = info.hash,
+				size = info.size,
+				className = info.className,
+			}
+		end
+		table.sort(list, function(a, b)
+			return a.name < b.name
+		end)
+		local raw = jsonEncodeSafe({
+			folder = OPTIONS.BytecodeFolder,
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			scripts = list,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.BytecodeManifestFile))
+			safeWriteFile(OPTIONS.BytecodeManifestFile, raw)
+		end
+	end
+
+	-- ===== Asset saving =====
+	local ASSET_PROPERTY_NAMES = {
+		"Texture",
+		"TextureID",
+		"TextureId",
+		"Image",
+		"ImageContent",
+		"MeshId",
+		"MeshID",
+		"SoundId",
+		"SoundID",
+		"AnimationId",
+		"AnimationID",
+		"Graphic",
+		"Face",
+		"DecalTexture",
+		"ColorMap",
+		"NormalMap",
+		"RoughnessMap",
+		"MetalnessMap",
+		"EmissiveMap",
+		"SkyboxBk",
+		"SkyboxDn",
+		"SkyboxFt",
+		"SkyboxLf",
+		"SkyboxRt",
+		"SkyboxUp",
+		"SunTextureId",
+		"MoonTextureId",
+		"ParticleTexture",
+		"TrailTexture",
+		"BeamTexture",
+		"Icon",
+		"Cursor",
+		"HoverIcon",
+		"PressedIcon",
+	}
+	local function extractAssetIdsFromValue(value)
+		local ids = {}
+		if type(value) == "string" then
+			for id in string.gmatch(value, "rbxassetid://(%d+)") do
+				ids[#ids + 1] = tonumber(id)
+			end
+			if #ids == 0 and string.match(value, "^%d+$") then
+				local n = tonumber(value)
+				if n and n > 0 then
+					ids[1] = n
+				end
+			end
+		elseif type(value) == "userdata" then
+			local ok, str = pcall(tostring, value)
+			if ok and type(str) == "string" then
+				for id in string.gmatch(str, "rbxassetid://(%d+)") do
+					ids[#ids + 1] = tonumber(id)
+				end
+			end
+		end
+		return ids
+	end
+	local function collectAssetRefs(ctx)
+		local refs = {}
+		local function add(id, inst, prop)
+			if not id or id <= 0 then
+				return
+			end
+			local entry = refs[id]
+			if not entry then
+				entry = { id = id, count = 0, references = {} }
+				refs[id] = entry
+			end
+			entry.count += 1
+			if #entry.references < 5 then
+				local okN, full = pcall(function()
+					return inst:GetFullName()
+				end)
+				entry.references[#entry.references + 1] = (okN and full or "?") .. "." .. tostring(prop)
+			end
+		end
+		if ctx and ctx.entries then
+			for inst in ctx.entries do
+				if typeof(inst) == "Instance" then
+					for _, propName in ASSET_PROPERTY_NAMES do
+						local ok, value = pcall(index, inst, propName)
+						if ok and value ~= nil then
+							for _, id in extractAssetIdsFromValue(value) do
+								add(id, inst, propName)
+							end
+						end
+					end
+				end
+			end
+		end
+		return refs
+	end
+	local function guessAssetExt(data)
+		if type(data) ~= "string" then
+			return ".bin"
+		end
+		if string.sub(data, 1, 4) == "\137PNG" then
+			return ".png"
+		end
+		if string.sub(data, 1, 2) == "\255\216" then
+			return ".jpg"
+		end
+		if string.sub(data, 1, 4) == "OggS" then
+			return ".ogg"
+		end
+		if string.sub(data, 1, 4) == "RIFF" then
+			return ".wav"
+		end
+		if string.sub(data, 1, 4) == "glTF" then
+			return ".glb"
+		end
+		if string.sub(data, 1, 4) == "PK\3\4" then
+			return ".rbxm"
+		end
+		if string.match(data, "^<roblox") then
+			return ".rbxmx"
+		end
+		if string.match(data, "^%s*<") then
+			return ".xml"
+		end
+		return ".bin"
+	end
+	local function downloadAsset(assetId)
+		local urls = {
+			"https://assetdelivery.roblox.com/v1/asset/?id=" .. tostring(assetId),
+			"https://assetdelivery.roblox.com/v2/assetId/" .. tostring(assetId),
+		}
+		for _, url in urls do
+			local res, err = httpRequestSync({ Url = url, Method = "GET" }, OPTIONS.AssetTimeout or 20)
+			if res then
+				local status = responseStatus(res)
+				local body = responseBody(res)
+				if status == 200 and type(body) == "string" then
+					if string.match(body, "^%s*{") then
+						local decoded = jsonDecodeSafe(body)
+						local location = decoded and (decoded.location or decoded.Location)
+						if type(location) == "string" and location ~= "" then
+							local res2 = httpRequestSync({ Url = location, Method = "GET" }, OPTIONS.AssetTimeout or 20)
+							if res2 and (not responseStatus(res2) or responseStatus(res2) == 200) then
+								local body2 = responseBody(res2)
+								if body2 and #body2 > 0 then
+									return body2
+								end
+							end
+						end
+					elseif #body > 0 then
+						return body
+					end
+				end
+			elseif err then
+				dbg("[assets] request failed for", assetId, err)
+			end
+		end
+		return nil
+	end
+	local function saveAllAssets(ctx)
+		if not OPTIONS.SaveAssets then
+			return
+		end
+		ensureFolder(OPTIONS.AssetFolder)
+		local refs = collectAssetRefs(ctx)
+		local ids = {}
+		for id in refs do
+			ids[#ids + 1] = id
+		end
+		table.sort(ids)
+		SaveStats.assetsFound = #ids
+		local limit = OPTIONS.MaxAssets or 1000
+		local manifest = {
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			folder = OPTIONS.AssetFolder,
+			assets = {},
+		}
+		local processed = 0
+		for _, id in ids do
+			if processed >= limit then
+				break
+			end
+			processed += 1
+			local info = refs[id]
+			local key = tostring(id)
+			local entry = {
+				id = id,
+				status = "pending",
+				count = info.count,
+				references = info.references,
+			}
+			local existing = checkpointData.assets and checkpointData.assets[key]
+			if existing and existing.status == "ok" and existing.file then
+				entry.status = "cached"
+				entry.file = existing.file
+				entry.size = existing.size
+				SaveStats.assetsDownloaded += 1
+			else
+				local data = run_with_loading(
+					"Saving asset " .. id .. " (" .. processed .. "/" .. math.min(#ids, limit) .. ")",
+					true,
+					nil,
+					downloadAsset,
+					id
+				)
+				if data and #data > 0 then
+					local ext = guessAssetExt(data)
+					local file = OPTIONS.AssetFolder .. "/" .. key .. ext
+					if safeWriteFile(file, data) then
+						entry.status = "ok"
+						entry.file = file
+						entry.size = #data
+						entry.sha = hashBytes(data)
+						SaveStats.assetsDownloaded += 1
+						checkpointData.assets[key] = { file = file, size = #data, status = "ok" }
+					else
+						entry.status = "write_failed"
+						SaveStats.assetsFailed += 1
+					end
+				else
+					entry.status = "failed"
+					SaveStats.assetsFailed += 1
+				end
+			end
+			manifest.assets[key] = entry
+			saveCheckpoint(false)
+		end
+		local raw = jsonEncodeSafe(manifest)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.AssetManifestFile))
+			safeWriteFile(OPTIONS.AssetManifestFile, raw)
+		end
+		dbg("[assets] found", #ids, "downloaded", SaveStats.assetsDownloaded, "failed", SaveStats.assetsFailed)
+	end
+
+	-- ===== Runtime state capture =====
+	local function captureRuntimeState(ctx)
+		if not OPTIONS.RuntimeCapture then
+			return
+		end
+		local capture = {
+			capturedAt = os.time(),
+			placeId = game.PlaceId,
+			placeVersion = game.PlaceVersion,
+			attributes = {},
+			tags = {},
+			remotes = {},
+			loadedModules = {},
+			classCounts = {},
+			playerState = {},
+		}
+		local CollectionService = service.CollectionService
+		local function pathOf(inst)
+			local ok, name = pcall(function()
+				return inst:GetFullName()
+			end)
+			return ok and name or tostring(inst)
+		end
+		local count = 0
+		if ctx and ctx.entries then
+			for inst in ctx.entries do
+				if typeof(inst) == "Instance" then
+					count += 1
+					local cls = inst.ClassName
+					capture.classCounts[cls] = (capture.classCounts[cls] or 0) + 1
+					local okA, attrs = pcall(function()
+						return inst:GetAttributes()
+					end)
+					if okA and type(attrs) == "table" and next(attrs) then
+						local out = {}
+						for k, v in attrs do
+							local tv = typeof(v)
+							if tv == "string" or tv == "number" or tv == "boolean" then
+								out[k] = v
+							else
+								out[k] = tostring(v)
+							end
+						end
+						capture.attributes[pathOf(inst)] = out
+					end
+					if CollectionService then
+						local okT, tags = pcall(CollectionService.GetTags, CollectionService, inst)
+						if okT and type(tags) == "table" and #tags > 0 then
+							capture.tags[pathOf(inst)] = tags
+						end
+					end
+					if
+						inst:IsA("RemoteEvent")
+						or inst:IsA("RemoteFunction")
+						or inst:IsA("UnreliableRemoteEvent")
+						or inst:IsA("BindableEvent")
+						or inst:IsA("BindableFunction")
+					then
+						capture.remotes[#capture.remotes + 1] = { path = pathOf(inst), className = cls }
+					end
+				end
+			end
+		end
+		if getloadedmodules then
+			local okM, mods = pcall(getloadedmodules)
+			if okM and type(mods) == "table" then
+				for _, m in mods do
+					if typeof(m) == "Instance" then
+						capture.loadedModules[#capture.loadedModules + 1] = {
+							path = pathOf(m),
+							className = m.ClassName,
+						}
+					end
+				end
+			end
+		end
+		if getnilinstances then
+			local okN, nils = pcall(getnilinstances)
+			if okN and type(nils) == "table" then
+				capture.nilInstanceCount = #nils
+				SaveStats.nilInstances = #nils
+				local byClass = {}
+				for _, inst in nils do
+					if typeof(inst) == "Instance" then
+						byClass[inst.ClassName] = (byClass[inst.ClassName] or 0) + 1
+					end
+				end
+				capture.nilInstancesByClass = byClass
+			end
+		end
+		local okP, players = pcall(function()
+			return service.Players:GetPlayers()
+		end)
+		if okP and type(players) == "table" then
+			for _, plr in players do
+				local char = plr.Character
+				local root = char and char:FindFirstChild("HumanoidRootPart")
+				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+				capture.playerState[plr.Name] = {
+					userId = plr.UserId,
+					team = plr.Team and plr.Team.Name or nil,
+					character = char and char.Name or nil,
+					position = root and tostring(root.Position) or nil,
+					health = humanoid and humanoid.Health or nil,
+				}
+			end
+		end
+		capture.instanceCount = count
+		local raw = jsonEncodeSafe(capture)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.RuntimeCaptureFile))
+			if safeWriteFile(OPTIONS.RuntimeCaptureFile, raw) then
+				SaveStats.runtimeCaptured = true
+			end
+		end
+	end
+
+	-- ===== Free-model lookup for missing/server scripts =====
+	local freeModelCache = {}
+	local freeModelSearchCache = {}
+	local freeModelLookupsUsed = 0
+	local function loadAssetTree(assetId)
+		local ok, loaded = pcall(
+			service.InsertService.LoadLocalAsset,
+			service.InsertService,
+			"rbxassetid://" .. tostring(assetId)
+		)
+		if not (ok and loaded) then
+			return nil
+		end
+		local function build(inst)
+			local node = { name = inst.Name, className = inst.ClassName, children = {} }
+			if inst:IsA("LuaSourceContainer") then
+				local okS, src = pcall(function()
+					return inst.Source
+				end)
+				if okS and type(src) == "string" and src ~= "" then
+					node.source = src
+				end
+			end
+			for _, c in inst:GetChildren() do
+				node.children[#node.children + 1] = build(c)
+			end
+			return node
+		end
+		local tree = build(loaded)
+		pcall(function()
+			loaded:Destroy()
+		end)
+		return tree
+	end
+	local function findScriptInTree(node, scriptName)
+		if not node then
+			return nil
+		end
+		if node.source and node.name == scriptName then
+			return node.source
+		end
+		for _, c in node.children do
+			local found = findScriptInTree(c, scriptName)
+			if found then
+				return found
+			end
+		end
+		return nil
+	end
+	local function searchFreeModels(keyword)
+		if freeModelSearchCache[keyword] ~= nil then
+			return freeModelSearchCache[keyword]
+		end
+		freeModelSearchCache[keyword] = {}
+		if not HttpRequest then
+			return freeModelSearchCache[keyword]
+		end
+		local okUrl, encoded = pcall(function()
+			return service.HttpService:UrlEncode(keyword)
+		end)
+		if not okUrl then
+			return freeModelSearchCache[keyword]
+		end
+		local url = "https://catalog.roblox.com/v1/search/items/details?Category=Models&Limit=10&Keyword=" .. encoded
+		local res = httpRequestSync({ Url = url, Method = "GET" }, OPTIONS.AssetTimeout or 20)
+		if not res then
+			return freeModelSearchCache[keyword]
+		end
+		local status = responseStatus(res)
+		local raw = responseBody(res)
+		if status and status ~= 200 then
+			return freeModelSearchCache[keyword]
+		end
+		local decoded = jsonDecodeSafe(raw)
+		local ids = {}
+		if type(decoded) == "table" and type(decoded.data) == "table" then
+			for _, item in decoded.data do
+				local id = item.id or item.assetId
+				if id then
+					ids[#ids + 1] = id
+				end
+			end
+		end
+		freeModelSearchCache[keyword] = ids
+		return ids
+	end
+	local function freeModelLookupSource(script)
+		if not (OPTIONS.ServerRecovery or OPTIONS.FreeModelLookup) then
+			return nil
+		end
+		if freeModelLookupsUsed >= (OPTIONS.FreeModelMaxLookups or 20) then
+			return nil
+		end
+		local name = script.Name
+		if type(name) ~= "string" or #name < 3 then
+			return nil
+		end
+		local cached = freeModelCache[name]
+		if cached ~= nil then
+			return cached or nil
+		end
+		freeModelLookupsUsed += 1
+		local ids = searchFreeModels(name)
+		local found
+		for _, id in ids do
+			local tree = loadAssetTree(id)
+			if tree then
+				found = findScriptInTree(tree, name)
+				if found then
+					break
+				end
+			end
+			task.wait(0.05)
+		end
+		freeModelCache[name] = found or false
+		return found
+	end
+
+	-- ===== Verification report =====
+	local function writeVerification(ctx, savedFile)
+		if not OPTIONS.Verify then
+			return
+		end
+		local report = {
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			placeVersion = game.PlaceVersion,
+			savedFile = savedFile,
+			outputBytes = totalsize,
+			instanceCount = ctx and ctx.instCount or 0,
+			classBucketCount = ctx and ctx.instTypeCount or 0,
+			stats = SaveStats,
+			featureFlags = {
+				OneToOne = OPTIONS.OneToOne == true,
+				AIMode = OPTIONS.AIMode == true,
+				SaveAssets = OPTIONS.SaveAssets == true,
+				SaveBytecodeFiles = OPTIONS.SaveBytecodeFiles == true,
+				RuntimeCapture = OPTIONS.RuntimeCapture == true,
+				ServerRecovery = OPTIONS.ServerRecovery == true,
+				FreeModelLookup = OPTIONS.FreeModelLookup == true,
+				RemoteDecompile = OPTIONS.RemoteDecompile ~= false,
+				Checkpoint = CheckpointEnabled,
+			},
+		}
+		local raw = jsonEncodeSafe(report)
+		if raw then
+			ensureFolder(folderOf(OPTIONS.VerificationFile))
+			safeWriteFile(OPTIONS.VerificationFile, raw)
+		end
+	end
+
 	local decompileIgnoreMap = {}
 
 	local DecompileJobless = OPTIONS.DecompileJobless
@@ -4724,44 +5851,62 @@ local function synsaveinstance(...)
 		ldecompile = function()
 			return "-- Decompiling is disabled"
 		end
-	elseif decompile then
-		local decomp = makeTimeoutHandler(OPTIONS.DecompileTimeout, decompile, "Decompiler timed out")
+	else
+		local decomp = decompile and makeTimeoutHandler(OPTIONS.DecompileTimeout, decompile, "Decompiler timed out")
 
 		ldecompile = function(script)
-			-- local name = scr.ClassName .. scr.Name
 			local bytecode
 			if ScriptCache then
 				local s
 				s, bytecode = getbytecode(script)
-				local cached
 
 				if s then
 					if not bytecode or bytecode == "" then
+						SaveStats.scriptsTotal += 1
+						SaveStats.scriptsDecompiled += 1
 						return "-- The Script is Empty"
 					end
-					cached = ldeccache[bytecode]
+					local cached = ldeccache[bytecode]
+					if cached then
+						if __DEBUG_MODE then
+							__DEBUG_MODE("Found in Cache", script:GetFullName())
+						end
+						SaveStats.scriptsTotal += 1
+						SaveStats.scriptsDecompiled += 1
+						return cached
+					end
 				else
 					bytecode = nil
 				end
 
-				if cached then
-					if __DEBUG_MODE then
-						__DEBUG_MODE("Found in Cache", script:GetFullName())
-					end
-					return cached
-				elseif DecompileJobless then
-					return "-- Not found in already decompiled ScriptCache"
-				end
-			else
 				if DecompileJobless then
 					return "-- Not found in already decompiled ScriptCache"
 				end
-
-				-- task.wait() -- TODO Maybe remove?
+			elseif DecompileJobless then
+				return "-- Not found in already decompiled ScriptCache"
 			end
 
-			local ok, result = run_with_loading("Decompiling " .. script.Name, true, nil, decomp, script)
-			if not result then
+			local bytecodeHash = bytecode and hashBytes(bytecode) or nil
+			if bytecodeHash and checkpointData.scripts and checkpointData.scripts[bytecodeHash] then
+				local cached = checkpointData.scripts[bytecodeHash]
+				if ScriptCache and bytecode then
+					ldeccache[bytecode] = cached
+				end
+				SaveStats.scriptsTotal += 1
+				SaveStats.scriptsDecompiled += 1
+				return cached
+			end
+
+			SaveStats.scriptsTotal += 1
+			local ok, result = false,
+				decomp and "No decompiler available" or "Your Executor does NOT have a Decompiler"
+			if decomp then
+				ok, result = run_with_loading("Decompiling " .. script.Name, true, nil, decomp, script)
+			end
+			if ok and type(result) ~= "string" then
+				ok, result = false, "Decompiler returned non-string output"
+			end
+			if not result or result == "" then
 				ok, result = false, "Empty Output"
 			end
 
@@ -4769,22 +5914,57 @@ local function synsaveinstance(...)
 			if ok then
 				result = string.gsub(result, "\0", "\\0") -- ? Some decompilers sadly output \0 which prevents files from opening
 				output = result
+				SaveStats.scriptsDecompiled += 1
 			else
-				output = "--[[ Failed to decompile. Reason:\n" .. (result or "") .. "\n]]"
+				local reason = tostring(result)
+				local remote
+				if bytecode and bytecode ~= "" then
+					remote = run_with_loading(
+						"Remote decompiling " .. script.Name,
+						true,
+						nil,
+						remoteDecompileBytecode,
+						bytecode
+					)
+				end
+				if type(remote) == "string" and remote ~= "" then
+					output = "-- Recovered via remote decompiler (lua.expert)\n\n"
+						.. string.gsub(remote, "\0", "\\0")
+					SaveStats.scriptsRecoveredByRemote += 1
+					SaveStats.scriptsDecompiled += 1
+				else
+					local fmSource = freeModelLookupSource(script)
+					if fmSource then
+						output = "-- Recovered from free model catalog match\n\n" .. fmSource
+						SaveStats.scriptsRecoveredFromFreeModel += 1
+						SaveStats.scriptsDecompiled += 1
+					else
+						local ai = aiRepairSource(script, bytecode, reason)
+						if type(ai) == "string" and ai ~= "" then
+							output = "-- Reconstructed by AI Mode (verify before use)\n\n"
+								.. string.gsub(ai, "\0", "\\0")
+							SaveStats.scriptsRecoveredByAI += 1
+							SaveStats.scriptsDecompiled += 1
+						else
+							output = "--[[ Failed to decompile. Reason:\n" .. reason .. "\n]]"
+							SaveStats.scriptsFailed += 1
+						end
+					end
+				end
 			end
 
-			if ScriptCache and bytecode then -- TODO there might(?) be an edgecase where it manages to decompile (built-in) even though getscriptbytecode failed, and the output won't get cached
+			if ScriptCache and bytecode then
 				ldeccache[bytecode] = output -- ? Should we cache even if it timed out?
 				if __DEBUG_MODE then
 					__DEBUG_MODE("Cached", script:GetFullName())
 				end
 			end
+			if bytecodeHash and checkpointData.scripts then
+				checkpointData.scripts[bytecodeHash] = output
+				saveCheckpoint(false)
+			end
 
 			return output
-		end
-	else
-		ldecompile = function()
-			return "-- Your Executor does NOT have a Decompiler"
 		end
 	end
 
@@ -4855,6 +6035,12 @@ local function synsaveinstance(...)
 		if ldIgnoring then
 			return "-- Ignored"
 		end
+		if OPTIONS.SaveBytecodeFiles and getbytecode then
+			local okBc, bc = getbytecode(instance)
+			if okBc and type(bc) == "string" and bc ~= "" then
+				writeBytecodeFile(instance, bc)
+			end
+		end
 		local userSource = SourceCache and SourceCache[instance] -- * SourceCache option: user-supplied source wins over decompiling
 		if userSource then
 			return userSource
@@ -4892,20 +6078,70 @@ local function synsaveinstance(...)
 			chain[#chain + 1] = parent
 			walk = parent
 		end
-		if recoveredAssetId and RecoveredScripts then
-			table.insert(RecoveredScripts, instance:GetFullName())
+		if recoveredAssetId then
+			SaveStats.scriptsRecoveredFromAsset += 1
+			if RecoveredScripts then
+				table.insert(RecoveredScripts, instance:GetFullName())
+			end
 		end
 
 		local isLocalScript = instance:IsA("LocalScript")
-		if
-			isLocalScript and instance.RunContext == Enum.RunContext.Server
+		local isServerScript = isLocalScript and instance.RunContext == Enum.RunContext.Server
 			or not isLocalScript and instance:IsA("Script") and instance.RunContext ~= Enum.RunContext.Client
-		then
+		if isServerScript then
+			SaveStats.scriptsTotal += 1
+			SaveStats.scriptsServer += 1
 			if recoveredSource then
 				value = recoveredSource
 				recoveredSource = nil -- Emitted as the executable source instead of a comment block
+				SaveStats.scriptsDecompiled += 1
+				SaveStats.scriptsServerRecovered += 1
 			else
-				value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
+				local serverBytecode
+				if getbytecode then
+					local okB, bc = getbytecode(instance)
+					if okB and type(bc) == "string" and bc ~= "" then
+						serverBytecode = bc
+					end
+				end
+				if serverBytecode then
+					local remote = run_with_loading(
+						"Recovering server script " .. instance.Name,
+						true,
+						nil,
+						remoteDecompileBytecode,
+						serverBytecode
+					)
+					if type(remote) == "string" and remote ~= "" then
+						value = "-- Recovered from server bytecode via remote decompiler\n\n"
+							.. string.gsub(remote, "\0", "\\0")
+						SaveStats.scriptsServerRecovered += 1
+						SaveStats.scriptsRecoveredByRemote += 1
+						SaveStats.scriptsDecompiled += 1
+					else
+						local ai = aiRepairSource(instance, serverBytecode, "server script bytecode")
+						if type(ai) == "string" and ai ~= "" then
+							value = "-- Reconstructed by AI Mode (server script)\n\n" .. string.gsub(ai, "\0", "\\0")
+							SaveStats.scriptsServerRecovered += 1
+							SaveStats.scriptsRecoveredByAI += 1
+							SaveStats.scriptsDecompiled += 1
+						else
+							value = "-- [FilteringEnabled] Server Script bytecode was present but could not be decompiled"
+							SaveStats.scriptsFailed += 1
+						end
+					end
+				else
+					local fmSource = freeModelLookupSource(instance)
+					if fmSource then
+						value = fmSource
+						SaveStats.scriptsRecoveredFromFreeModel += 1
+						SaveStats.scriptsServerRecovered += 1
+						SaveStats.scriptsDecompiled += 1
+					else
+						value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
+						SaveStats.scriptsFailed += 1
+					end
+				end
 			end
 		else
 			value = ldecompile(instance)
@@ -6058,6 +7294,11 @@ local function synsaveinstance(...)
 		Thank you for using USI @ https://github.com/RiseBlox/UltimateSaveInstance.
 
 		ServerStorage, ServerScriptService and Server Scripts are IMPOSSIBLE to save because of FilteringEnabled.
+		(Enhanced modes attempt best-effort recovery via SourceAssetId, bytecode, free-model lookup and AI.)
+
+		Enhanced modes (OneToOne / AIMode / SaveAssets / SaveBytecodeFiles / RuntimeCapture / Verify)
+		write extra files next to the save: assets_manifest.json, bytecode_manifest.json,
+		runtime_capture.json, save_verification.json, ai_summary.md and ussi_checkpoint.json.
 
 		Images, meshes, textures, sounds etc. failed to load or look invisible? Those assets are private. Try https://github.com/kartFr/Asset-Reuploader or similar.
 
@@ -6265,6 +7506,11 @@ local function synsaveinstance(...)
 		end
 		ctx.mainRoots = mainRoots
 
+		-- 10x enhanced stages: runtime snapshot, asset download, checkpoint
+		captureRuntimeState(ctx)
+		saveAllAssets(ctx)
+		saveCheckpoint(false)
+
 		local chunks = OPTIONS.Binary and emitBinary(ctx) or emitXML(ctx)
 
 		if OPTIONS.ReadMe then
@@ -6332,6 +7578,12 @@ local function synsaveinstance(...)
 				table.concat(chunks)
 			)
 		end
+
+		-- 10x enhanced post-save outputs
+		flushBytecodeManifest()
+		runAISummary(ctx, placename)
+		writeVerification(ctx, placename)
+		saveCheckpoint(true)
 	end
 
 	local Connections = {}

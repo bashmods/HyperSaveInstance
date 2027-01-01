@@ -1,5 +1,61 @@
 # UltimateSaveInstance
 - The ultimate **SaveInstance** that correctly saves any games **the way they look**, including colors, decals, unions and terrain.
+- **10x Enhanced**: 1:1 exhaustive mode, AI Mode, asset downloading, standalone bytecode dumps, runtime state capture, best-effort server recovery, free-model lookup, verification report, and checkpoint/resume.
+
+## 10x Enhanced Usage
+
+### 1:1 Exhaustive Mode
+```lua
+local usi = loadstring(game:HttpGet("https://raw.githubusercontent.com/RiseBlox/UltimateSaveInstance/main/saveinstance.luau", true))()
+usi({
+    mode = "1:1", -- or OneToOne = true
+    -- everything below is enabled automatically unless you override it:
+    -- Decompile, SaveBytecode, SaveBytecodeFiles, NilInstances, SaveAssets,
+    -- RuntimeCapture, ServerRecovery, FreeModelLookup, Verify, Checkpoint,
+    -- RemoteDecompile, RecoverScriptsFromAssets, ReadMe
+})
+```
+
+### AI Mode
+```lua
+usi({
+    mode = "1:1",
+    AIMode = {
+        Provider = "openai", -- "openai" (OpenAI-compatible) or "gemini"
+        Endpoint = "https://api.openai.com/v1/chat/completions", -- optional
+        Model = "gpt-4o-mini", -- optional
+        ApiKey = "YOUR_KEY", -- never hardcoded; pass via Options
+    },
+    AIMaxRequests = 50,
+    AISummary = true,
+})
+```
+AI Mode repairs failed decompilations from bytecode and writes `ai_summary.md`.
+
+### Individual Features
+```lua
+usi({
+    SaveAssets = true,          -- downloads rbxassetid assets -> assets/ + assets_manifest.json
+    AssetFolder = "assets",
+    SaveBytecodeFiles = true,   -- raw .luac per script -> bytecode/ + bytecode_manifest.json
+    RuntimeCapture = true,      -- runtime_capture.json (attributes, tags, remotes, modules, players)
+    ServerRecovery = true,      -- best-effort server script recovery (asset source / bytecode / free models)
+    FreeModelLookup = true,     -- search Roblox catalog models by script name
+    Verify = true,              -- save_verification.json report
+    Checkpoint = true,
+    Resume = true,              -- resume previous checkpoint for this place
+    RemoteDecompile = true,     -- lua.expert v2 fallback for failed local decompiles
+    Debug = true,               -- saveinstance-debug.txt
+})
+```
+
+### Extra Output Files (when enabled)
+- `assets/<id>.<ext>` + `assets_manifest.json`
+- `bytecode/<name>_<hash>.luac` + `bytecode_manifest.json`
+- `runtime_capture.json`
+- `save_verification.json`
+- `ai_summary.md`
+- `ussi_checkpoint.json`
 
 ## Usage
 ```lua

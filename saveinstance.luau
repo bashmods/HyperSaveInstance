@@ -5951,7 +5951,10 @@ end)()
 		end
 	end
 	function HSI.serverScriptStub(script, bytecode, reason)
-		local full = instancePath(script)
+		local okPath, fullPath = pcall(function()
+			return script:GetFullName()
+		end)
+		local full = okPath and fullPath or tostring(script)
 		local purpose = inferScriptPurpose(script.Name, full, script.ClassName)
 		local lines = {
 			"-- [FilteringEnabled] Server Script source is not available client-side.",

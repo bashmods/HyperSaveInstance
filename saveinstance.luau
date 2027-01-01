@@ -3869,8 +3869,17 @@ local function synsaveinstance(...)
 		BytecodeFolder = "bytecode",
 		BytecodeManifestFile = "bytecode_manifest.json",
 
-		RuntimeCapture = false, -- write runtime_capture.json (attributes, tags, remotes, modules, players)
+		RuntimeCapture = false, -- write runtime_capture.json (attributes, tags, remotes, modules, players, environment)
 		RuntimeCaptureFile = "runtime_capture.json",
+		RuntimePropertyDiff = false, -- capture runtime property changes vs class defaults in runtime_capture.json
+		RemoteSchemaCapture = false, -- hook remote calls during save and write remote_schema.json
+		RemoteSchemaFile = "remote_schema.json",
+		InspectClosures = false, -- dump GC functions/upvalues info to closures.json
+		ClosuresFile = "closures.json",
+		RequestStreamingRegions = false, -- request streaming regions around camera/player/parts before saving
+		SaveHiddenServices = false, -- create placeholder folders for hidden ServerStorage/ServerScriptService
+		ExportProject = false, -- export scripts + project files to ProjectFolder
+		ProjectFolder = "export_project",
 
 		ServerRecovery = false, -- best-effort recovery of server scripts (asset source, bytecode, free models)
 		FreeModelLookup = false, -- search Roblox catalog models by script name to recover missing scripts
@@ -4133,6 +4142,12 @@ local function synsaveinstance(...)
 			enable("RemoteDecompile", true)
 			enable("ScriptGraph", true)
 			enable("SaveLoadedModules", true)
+			enable("RuntimePropertyDiff", true)
+			enable("RemoteSchemaCapture", true)
+			enable("InspectClosures", true)
+			enable("RequestStreamingRegions", true)
+			enable("SaveHiddenServices", true)
+			enable("ExportProject", true)
 		end
 		if allInOne then
 			OPTIONS.AllInOne = true
@@ -5854,6 +5869,19 @@ local function synsaveinstance(...)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.AssetManifestFile))
 			safeWriteFile(OPTIONS.AssetManifestFile, raw)
+			local localizer = { generatedAt = os.time(), placeId = game.PlaceId, assets = {} }
+			for id, entry in manifest.assets do
+				local key = tostring(id)
+				local url = "rbxassetid://" .. key
+				local localPath = nil
+				if getcustomasset and entry.file and entry.status ~= "failed" and entry.status ~= "write_failed" then
+					local okC, p = pcall(getcustomasset, entry.file)
+					if okC and type(p) == "string" then localPath = p end
+				end
+				localizer.assets[url] = { file = entry.file, status = entry.status, localPath = localPath }
+			end
+			local locRaw = jsonEncodeSafe(localizer)
+			if locRaw then safeWriteFile("asset_localizer.json", locRaw) end
 		end
 		dbg("[assets] found", #ids, "downloaded", SaveStats.assetsDownloaded, "failed", SaveStats.assetsFailed)
 	end
@@ -5964,6 +5992,57 @@ local function synsaveinstance(...)
 					health = humanoid and humanoid.Health or nil,
 				}
 			end
+		end
+		if OPTIONS.RuntimePropertyDiff and ctx and ctx.entries then
+			local DIFF_PROPS = {
+				"Anchored", "CanCollide", "CanTouch", "CanQuery", "Transparency", "Color", "Size",
+				"Position", "Orientation", "Material", "Visible", "Text", "Value", "Enabled",
+				"Image", "Texture", "SoundId", "AnimationId", "Health", "MaxHealth", "WalkSpeed",
+				"JumpPower", "AlwaysOnTop", "ZIndex",
+			}
+			local defaultCache = {}
+			local function getDefaultProps(className)
+				local cached = defaultCache[className]
+				if cached ~= nil then return cached or nil end
+				local ok, inst = pcall(Instance.new, className)
+				if not (ok and inst) then
+					defaultCache[className] = false
+					return nil
+				end
+				local props = {}
+				for _, prop in DIFF_PROPS do
+					local okR, val = pcall(function() return inst[prop] end)
+					if okR then props[prop] = val end
+				end
+				pcall(function() inst:Destroy() end)
+				defaultCache[className] = props
+				return props
+			end
+			local diffs = {}
+			local diffCount = 0
+			for inst in ctx.entries do
+				if typeof(inst) == "Instance" and diffCount < 2000 then
+					local defaults = getDefaultProps(inst.ClassName)
+					if defaults then
+						local changed = {}
+						local hasChange = false
+						for _, prop in DIFF_PROPS do
+							if defaults[prop] ~= nil then
+								local okR, live = pcall(function() return inst[prop] end)
+								if okR and live ~= nil and live ~= defaults[prop] then
+									changed[prop] = tostring(live)
+									hasChange = true
+								end
+							end
+						end
+						if hasChange then
+							diffs[pathOf(inst)] = changed
+							diffCount += 1
+						end
+					end
+				end
+			end
+			capture.propertyDiffs = diffs
 		end
 		capture.instanceCount = count
 		local env = { services = {} }
@@ -6101,7 +6180,30 @@ local function synsaveinstance(...)
 		freeModelSearchCache[keyword] = ids
 		return ids
 	end
-	local function freeModelLookupSource(script)
+	local function findScriptByFingerprint(node, fpStrings)
+		if not node or not fpStrings or #fpStrings == 0 then
+			return nil
+		end
+		if type(node.source) == "string" and #node.source > 0 then
+			local hits = 0
+			for _, s in fpStrings do
+				if string.find(node.source, s, 1, true) then
+					hits += 1
+					if hits >= 2 then
+						return node.source
+					end
+				end
+			end
+		end
+		for _, c in node.children do
+			local found = findScriptByFingerprint(c, fpStrings)
+			if found then
+				return found
+			end
+		end
+		return nil
+	end
+	local function freeModelLookupSource(script, bytecode)
 		if not (OPTIONS.ServerRecovery or OPTIONS.FreeModelLookup) then
 			return nil
 		end
@@ -6118,6 +6220,16 @@ local function synsaveinstance(...)
 			return cached or nil
 		end
 		freeModelLookupsUsed += 1
+		local fpStrings = {}
+		if type(bytecode) == "string" and #bytecode > 0 then
+			local strings = extractBytecodeStrings(bytecode)
+			for _, s in strings do
+				if #s >= 6 and #s <= 120 and not string.find(s, "%s%s") then
+					fpStrings[#fpStrings + 1] = s
+					if #fpStrings >= 8 then break end
+				end
+			end
+		end
 		local queries = { name }
 		local seenQueries = { [name] = true }
 		local function addQuery(q)
@@ -6144,6 +6256,9 @@ local function synsaveinstance(...)
 				local tree = loadAssetTree(ids[i])
 				if tree then
 					found = findScriptInTree(tree, name, script.ClassName) or findScriptInTree(tree, name)
+					if not found and #fpStrings >= 2 then
+						found = findScriptByFingerprint(tree, fpStrings)
+					end
 					if found then
 						break
 					end
@@ -6185,8 +6300,27 @@ local function synsaveinstance(...)
 				Checkpoint = CheckpointEnabled,
 				ScriptGraph = OPTIONS.ScriptGraph == true,
 				SaveLoadedModules = OPTIONS.SaveLoadedModules == true,
+				RuntimePropertyDiff = OPTIONS.RuntimePropertyDiff == true,
+				RemoteSchemaCapture = OPTIONS.RemoteSchemaCapture == true,
+				InspectClosures = OPTIONS.InspectClosures == true,
+				RequestStreamingRegions = OPTIONS.RequestStreamingRegions == true,
+				SaveHiddenServices = OPTIONS.SaveHiddenServices == true,
+				ExportProject = OPTIONS.ExportProject == true,
 			},
 		}
+		local fileInfo = {}
+		if type(isfile) == "function" then
+			local okF, exists = pcall(isfile, savedFile)
+			if okF then fileInfo.exists = exists end
+		end
+		if type(readfile) == "function" and savedFile then
+			local okR, rawFile = pcall(readfile, savedFile)
+			if okR and type(rawFile) == "string" then
+				fileInfo.size = #rawFile
+				fileInfo.sizeMatches = (#rawFile == totalsize)
+			end
+		end
+		report.verification = fileInfo
 		local raw = jsonEncodeSafe(report)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.VerificationFile))
@@ -6197,6 +6331,8 @@ local function synsaveinstance(...)
 	-- ===== Script dependency graph =====
 	local ScriptGraphData = {}
 	local ScriptGraphLimit = 2500
+	local ProjectSources = {}
+	local ProjectSourcesLimit = 1500
 	local function scanSourceGraph(source)
 		local info = { requires = {}, services = {}, remotes = {}, children = {}, assetIds = {} }
 		if type(source) ~= "string" then
@@ -6266,6 +6402,15 @@ local function synsaveinstance(...)
 			children = info.children,
 			assetIds = info.assetIds,
 		}
+		if OPTIONS.ExportProject and #ProjectSources < ProjectSourcesLimit and type(source) == "string" and source ~= "" then
+			ProjectSources[#ProjectSources + 1] = {
+				path = okN and full or tostring(script),
+				name = script.Name,
+				className = script.ClassName,
+				status = status,
+				source = source,
+			}
+		end
 	end
 	local function writeScriptGraph()
 		if not OPTIONS.ScriptGraph then
@@ -6281,6 +6426,264 @@ local function synsaveinstance(...)
 		if raw then
 			ensureFolder(folderOf(OPTIONS.ScriptGraphFile))
 			safeWriteFile(OPTIONS.ScriptGraphFile, raw)
+		end
+	end
+
+	-- ===== Project export (Rojo-friendly files + manifest) =====
+	local function writeProjectExport()
+		if not OPTIONS.ExportProject then
+			return
+		end
+		local root = OPTIONS.ProjectFolder or "export_project"
+		ensureFolder(root .. "/src")
+		local manifestEntries = {}
+		for _, item in ProjectSources do
+			local safeName = string.gsub(item.path, "[^%w _%-%.]", "_")
+			safeName = string.sub(safeName, 1, 150)
+			local fileName = root .. "/src/" .. safeName .. ".luau"
+			safeWriteFile(fileName, item.source)
+			manifestEntries[#manifestEntries + 1] = {
+				path = item.path,
+				name = item.name,
+				className = item.className,
+				status = item.status,
+				file = fileName,
+			}
+		end
+		local manifest = {
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			placeVersion = game.PlaceVersion,
+			folder = root,
+			scriptCount = #manifestEntries,
+			scripts = manifestEntries,
+		}
+		local raw = jsonEncodeSafe(manifest)
+		if raw then
+			safeWriteFile(root .. "/project_manifest.json", raw)
+		end
+		local project = {
+			name = "HyperSaveExport",
+			tree = {
+				["$className"] = "DataModel",
+			},
+		}
+		local projRaw = jsonEncodeSafe(project)
+		if projRaw then
+			safeWriteFile(root .. "/default.project.json", projRaw)
+		end
+	end
+
+	-- ===== Streaming region forcing =====
+	local function forceStreamingRegions()
+		if not OPTIONS.RequestStreamingRegions then
+			return
+		end
+		local okStream, streaming = pcall(function()
+			return workspace.StreamingEnabled
+		end)
+		if not okStream or not streaming then
+			return
+		end
+		if type(workspace.RequestStreamAroundAsync) ~= "function" then
+			return
+		end
+		local points = {}
+		local okCam, cam = pcall(function()
+			return workspace.CurrentCamera
+		end)
+		if okCam and cam then
+			points[#points + 1] = cam.CFrame.Position
+		end
+		local okLp, lp = pcall(function()
+			return service.Players.LocalPlayer
+		end)
+		if okLp and lp and lp.Character then
+			local hrp = lp.Character:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				points[#points + 1] = hrp.Position
+			end
+		end
+		local okDesc, desc = pcall(function()
+			return workspace:GetDescendants()
+		end)
+		if okDesc and type(desc) == "table" then
+			for _, inst in desc do
+				if #points >= 32 then break end
+				if inst:IsA("BasePart") then
+					points[#points + 1] = inst.Position
+				end
+			end
+		end
+		for _, pos in points do
+			pcall(workspace.RequestStreamAroundAsync, workspace, pos, 2)
+			task.wait(0.05)
+		end
+		pcall(task.wait, 1)
+	end
+
+	-- ===== Remote schema capture (hook) =====
+	local RemoteSchemaData = {}
+	local RemoteSchemaOldNamecall
+	local RemoteSchemaHooked = false
+	local function installRemoteSchemaCapture()
+		if not OPTIONS.RemoteSchemaCapture or RemoteSchemaHooked then
+			return
+		end
+		if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+			recordError("RemoteSchemaCapture", "executor lacks hookmetamethod/getnamecallmethod")
+			return
+		end
+		local ok, old = pcall(function()
+			local original
+			original = hookmetamethod(game, "__namecall", function(self, ...)
+				local argList = table.pack(...)
+				local method = getnamecallmethod()
+				if method == "FireServer" or method == "InvokeServer" or method == "FireClient" or method == "InvokeClient" or method == "FireAllClients" then
+					if not (checkcaller and checkcaller()) then
+						pcall(function()
+							if typeof(self) == "Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction") or self:IsA("UnreliableRemoteEvent") or self:IsA("BindableEvent") or self:IsA("BindableFunction")) then
+								local full = self:GetFullName()
+								local key = full .. ":" .. method
+								local entry = RemoteSchemaData[key]
+								if not entry then
+									entry = { name = full, className = self.ClassName, method = method, calls = 0, argTypes = {}, sampleArgs = {} }
+									RemoteSchemaData[key] = entry
+								end
+								entry.calls += 1
+								for i = 1, math.min(argList.n or #argList, 12) do
+									local v = argList[i]
+									local t = typeof(v)
+									entry.argTypes[i] = entry.argTypes[i] or {}
+									entry.argTypes[i][t] = (entry.argTypes[i][t] or 0) + 1
+									if #entry.sampleArgs < 5 then
+										local preview
+										if t == "string" or t == "number" or t == "boolean" then
+											preview = tostring(v)
+										elseif t == "Instance" then
+											preview = v:GetFullName()
+										else
+											preview = tostring(v)
+										end
+										local sample = t .. ":" .. tostring(preview):sub(1, 120)
+										local existing = entry.sampleArgs[i]
+										if existing then
+											if not existing:find(sample, 1, true) and #existing < 500 then
+												entry.sampleArgs[i] = existing .. " | " .. sample
+											end
+										else
+											entry.sampleArgs[i] = sample
+										end
+									end
+								end
+							end
+						end)
+					end
+				end
+				return original(self, ...)
+			end)
+			return original
+		end)
+		if ok then
+			RemoteSchemaOldNamecall = old
+			RemoteSchemaHooked = true
+		else
+			recordError("RemoteSchemaCapture hook", old)
+		end
+	end
+	local function writeRemoteSchema()
+		if not OPTIONS.RemoteSchemaCapture then
+			return
+		end
+		local list = {}
+		for key, entry in RemoteSchemaData do
+			list[#list + 1] = entry
+		end
+		table.sort(list, function(a, b)
+			return tostring(a.name) .. ":" .. tostring(a.method) < tostring(b.name) .. ":" .. tostring(b.method)
+		end)
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			remoteCount = #list,
+			remotes = list,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.RemoteSchemaFile or "remote_schema.json"))
+			safeWriteFile(OPTIONS.RemoteSchemaFile or "remote_schema.json", raw)
+		end
+		if RemoteSchemaHooked and RemoteSchemaOldNamecall and type(hookmetamethod) == "function" then
+			pcall(hookmetamethod, game, "__namecall", RemoteSchemaOldNamecall)
+		end
+	end
+
+	-- ===== Closure / upvalue snapshot =====
+	local function writeClosureSnapshot()
+		if not OPTIONS.InspectClosures then
+			return
+		end
+		local gc = getgc or get_gc_objects
+		if type(gc) ~= "function" then
+			recordError("InspectClosures", "getgc unavailable")
+			return
+		end
+		local okGc, objects = pcall(gc)
+		if not okGc or type(objects) ~= "table" then
+			return
+		end
+		local getUvFn
+		if type(getupvalues) == "function" then
+			getUvFn = getupvalues
+		elseif type(getupvals) == "function" then
+			getUvFn = getupvals
+		elseif debug and type(debug.getupvalues) == "function" then
+			getUvFn = debug.getupvalues
+		end
+		local list = {}
+		for _, f in objects do
+			if #list >= 500 then break end
+			if typeof(f) == "function" then
+				local source, line
+				local okInfo, packed = pcall(function()
+					if debug and type(debug.info) == "function" then
+						return table.pack(debug.info(f, "sl"))
+					elseif type(getinfo) == "function" then
+						local i = getinfo(f)
+						return table.pack(i and i.source, i and i.linedefined)
+					end
+					return table.pack(nil, nil)
+				end)
+				if okInfo and type(packed) == "table" then
+					source = packed[1]
+					line = packed[2]
+				end
+				if type(source) == "string" and source ~= "" then
+					local entry = { source = source, line = line, upvalues = {} }
+					if getUvFn then
+						local okU, upvals = pcall(getUvFn, f)
+						if okU and type(upvals) == "table" then
+							local count = 0
+							for k, v in upvals do
+								count += 1
+								if count > 20 then break end
+								local key = type(k) == "string" and k or tostring(k)
+								entry.upvalues[key] = typeof(v)
+							end
+						end
+					end
+					list[#list + 1] = entry
+				end
+			end
+		end
+		local raw = jsonEncodeSafe({
+			generatedAt = os.time(),
+			placeId = game.PlaceId,
+			functionCount = #list,
+			functions = list,
+		})
+		if raw then
+			ensureFolder(folderOf(OPTIONS.ClosuresFile or "closures.json"))
+			safeWriteFile(OPTIONS.ClosuresFile or "closures.json", raw)
 		end
 	end
 
@@ -6404,7 +6807,7 @@ local function synsaveinstance(...)
 					SaveStats.scriptsDecompiled += 1
 					status = "remote"
 				else
-					local fmSource = freeModelLookupSource(script)
+					local fmSource = freeModelLookupSource(script, bytecode)
 					if fmSource then
 						output = "-- Recovered from free model catalog match\n\n" .. fmSource
 						SaveStats.scriptsRecoveredFromFreeModel += 1
@@ -6628,7 +7031,7 @@ local function synsaveinstance(...)
 						end
 					end
 				else
-					local fmSource = freeModelLookupSource(instance)
+					local fmSource = freeModelLookupSource(instance, serverBytecode)
 					if fmSource then
 						value = fmSource
 						SaveStats.scriptsRecoveredFromFreeModel += 1
@@ -7731,6 +8134,26 @@ local function synsaveinstance(...)
 			register_extra("Players", service.Players)
 		end
 
+		if OPTIONS.SaveHiddenServices then
+			for _, serviceName in ipairs({ "ServerStorage", "ServerScriptService" }) do
+				local okSvc, svc = pcall(game.GetService, game, serviceName)
+				if okSvc and svc and typeof(svc) == "Instance" then
+					local okCh, children = pcall(function()
+						return svc:GetChildren()
+					end)
+					if okCh and type(children) == "table" and #children == 0 then
+						local placeholder = Instance.new("Folder")
+						placeholder.Name = serviceName
+						local note = Instance.new("StringValue", placeholder)
+						note.Name = "HyperSaveInstance_Note"
+						note.Value = serviceName
+							.. " is hidden/server-side on the client. Enable ServerRecovery / AllInOne / FreeModelLookup to attempt recovering server scripts."
+						register_extra(serviceName .. " (Hidden Placeholder)", placeholder)
+					end
+				end
+			end
+		end
+
 		if OPTIONS.SaveLoadedModules and getloadedmodules then
 			local okLM, mods = pcall(getloadedmodules)
 			if okLM and type(mods) == "table" then
@@ -7959,6 +8382,9 @@ local function synsaveinstance(...)
 		end
 
 		-- One collect over the main roots plus every extra's roots.
+		forceStreamingRegions()
+		installRemoteSchemaCapture()
+
 		local allRoots = table.clone(ToSaveList)
 		for _, extra in pendingExtras do
 			for _, root in extra.roots do
@@ -8109,6 +8535,9 @@ local function synsaveinstance(...)
 		-- 10x enhanced post-save outputs
 		flushBytecodeManifest()
 		writeScriptGraph()
+		writeProjectExport()
+		writeClosureSnapshot()
+		writeRemoteSchema()
 		runAISummary(ctx, placename)
 		writeVerification(ctx, placename)
 		saveCheckpoint(true)

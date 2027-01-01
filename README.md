@@ -74,13 +74,32 @@ hsi({
 ```
 
 ### Extra Output Files (when enabled)
-- `assets/<id>.<ext>` + `assets_manifest.json`
+- `assets/<id>.<ext>` + `assets_manifest.json` + `asset_localizer.json`
 - `bytecode/<name>_<hash>.luac` + `bytecode_manifest.json`
-- `runtime_capture.json` (includes environment snapshot: lighting, workspace/streaming, services)
+- `runtime_capture.json` (attributes, tags, remotes, modules, players, environment, property diffs)
+- `remote_schema.json` (remote call argument types/samples captured at runtime)
+- `closures.json` (GC functions/upvalues snapshot)
 - `save_verification.json`
 - `script_graph.json`
+- `export_project/` + `project_manifest.json` (Rojo-friendly script export)
 - `ai_summary.md` (AI Fix Mode only)
 - `hyper_checkpoint.json`
+
+### Auto-recovery for hidden areas / loading systems
+All-In-One / 1:1 automatically enable:
+- `SaveHiddenServices` — creates placeholder folders for hidden `ServerStorage` / `ServerScriptService` with a note
+- `SaveLoadedModules` — saves `getloadedmodules()` scripts into the place
+- `RequestStreamingRegions` — requests streaming regions around camera/player/parts before collecting
+- `ServerRecovery` + `FreeModelLookup` — best-effort server script recovery via SourceAssetId, bytecode, catalog/free-model matching and bytecode-string fingerprinting
+- `RemoteSchemaCapture`, `RuntimePropertyDiff`, `InspectClosures`, `ExportProject`, `ScriptGraph`, `Verify`
+
+## BashDex (HyperSaveInstance Decompiler/Explorer)
+`BashDex.lua` is the red/black themed Dex-based explorer/decompiler bundled with HyperSaveInstance.
+- Load it with `loadstring(game:HttpGet("https://raw.githubusercontent.com/bashmods/HyperSaveInstance/main/BashDex.lua", true))()`
+- Its Save Instance tool now uses **HyperSaveInstance** from this repo (no SynSaveInstance).
+- Save Instance UI includes the same modes as HyperSaveInstance: All-In-One, 1:1 Exhaustive, opt-in AI Fix Mode, Save Assets, Runtime Capture, Server Recovery, Free Model Lookup, Verify, Script Graph, Save Bytecode Files.
+- Decompiler prefers the executor's built-in decompiler, then falls back to ByteFall, and allows viewing/recovering server scripts where the executor supports it.
+- Settings/plugins/cache live in `bashdex/` (`BashDexSettings.json`, `bashdex/plugins/`).
 
 ## Usage
 ```lua

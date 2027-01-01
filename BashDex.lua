@@ -15928,20 +15928,25 @@ Main = (function()
 			if #listfiles("bashdex/plugins") > 0 then
 				intro.SetProgress("Loading Plugin Files",0.8)
 				for _, pluginDir in pairs(listfiles("bashdex/plugins")) do
-					local moduleData = Main.LoadPluginFile(pluginDir)
-					moduleData.PluginData = moduleData.PluginData or {}
+					local okPlugin, pluginErr = pcall(function()
+						local moduleData = Main.LoadPluginFile(pluginDir)
+						moduleData.PluginData = moduleData.PluginData or {}
 
-					moduleData.Init()
+						moduleData.Init()
 
-					local pluginFriendlyName = moduleData.PluginData.FriendlyName or moduleData.Window.GuiElems.Title.Text or "Unnamed Plugin"
-					local pluginName = moduleData.PluginData.Name or moduleData.Window.GuiElems.Title.Text:gsub(" ", "") or "unnamedPlugin"
+						local pluginFriendlyName = moduleData.PluginData.FriendlyName or moduleData.Window.GuiElems.Title.Text or "Unnamed Plugin"
+						local pluginName = moduleData.PluginData.Name or moduleData.Window.GuiElems.Title.Text:gsub(" ", "") or "unnamedPlugin"
 
-					intro.SetProgress("Initializing Plugin: ".. pluginFriendlyName,0.9)
+						intro.SetProgress("Initializing Plugin: ".. pluginFriendlyName,0.9)
 
-					moduleData.PluginData.Name = pluginName
-					moduleData.PluginData.FriendlyName = pluginFriendlyName
+						moduleData.PluginData.Name = pluginName
+						moduleData.PluginData.FriendlyName = pluginFriendlyName
 
-					table.insert(Main.Plugins, moduleData)
+						table.insert(Main.Plugins, moduleData)
+					end)
+					if not okPlugin then
+						warn("BashDex plugin failed to load: " .. tostring(pluginDir) .. " -> " .. tostring(pluginErr))
+					end
 				end
 			end	
 		end
@@ -15985,8 +15990,7 @@ Main = (function()
 	return Main
 end)()
 
--- Start
-Main.Init()
+-- Plugin sources are defined below; plugins are written and loaded before Main.Init().
 
 --for i,v in pairs(Main.MissingEnv) do print(i,v) end
 
@@ -17704,12 +17708,12 @@ return {
 }
 ]==]
 
-local bash_suite_src = [==[
+local bash_pentest_src = [==[
 local main_ref, lib_ref, apps_ref, settings_ref, env_ref, service_ref, plr_ref
 
 local plugin_data = {
-	name = "BashSuite",
-	FriendlyName = "Bash Suite",
+	name = "BashPentest",
+	FriendlyName = "Bash Pentest",
 }
 
 local function initDeps(data)
@@ -18012,7 +18016,7 @@ local function main()
 		btn.MouseLeave:Connect(function() btn.BackgroundColor3 = C.accent2 end)
 		btn.MouseButton1Click:Connect(function()
 			local ok, err = pcall(cb)
-			if not ok then warn("BashSuite: " .. tostring(err)) end
+			if not ok then warn("BashPentest: " .. tostring(err)) end
 		end)
 		return btn
 	end
@@ -18135,7 +18139,7 @@ local function main()
 		if type(savedBookmarks) ~= "table" then savedBookmarks = {} end
 
 		window = lib_ref.Window.new()
-		window:SetTitle("Bash Suite")
+		window:SetTitle("Bash Pentest")
 		window:Resize(state.windowWidth, state.windowHeight)
 		suite.Window = window
 		content = window.GuiElems.Content
@@ -18167,7 +18171,7 @@ local function main()
 		statusText.TextXAlignment = Enum.TextXAlignment.Left
 		statusText.Position = UDim2.new(0, 0, 1, -18)
 		statusText.Size = UDim2.new(1, -8, 0, 18)
-		statusText.Text = "Bash Suite ready — theme: " .. THEMES[C.themeIndex].name
+		statusText.Text = "Bash Pentest ready — theme: " .. THEMES[C.themeIndex].name
 		statusText.Parent = content
 
 		-- Fuzzer tab
@@ -18325,7 +18329,7 @@ local function main()
 				captureOn = false
 				statusText.Text = "Capture stopped"
 			end
-			registerHook("BashSuiteReplayCapture", "Remote call capture for replay library", captureHook, stopCaptureHook)
+			registerHook("BashPentestReplayCapture", "Remote call capture for replay library", captureHook, stopCaptureHook)
 			makeButton(tab, "Start Capture", UDim2.new(0, 4, 0, 26), UDim2.new(0, 105, 0, 22), captureHook)
 			makeButton(tab, "Stop Capture", UDim2.new(0, 112, 0, 26), UDim2.new(0, 100, 0, 22), stopCaptureHook)
 			local seqName = makeInput(tab, "Sequence name", UDim2.new(0, 216, 0, 26), UDim2.new(0, 160, 0, 22))
@@ -18441,7 +18445,7 @@ local function main()
 				tracing = false
 				statusText.Text = "Tracing stopped"
 			end
-			registerHook("BashSuiteTracer", "Hook call tracer (namecall/index/newindex)", startTracing, stopTracing)
+			registerHook("BashPentestTracer", "Hook call tracer (namecall/index/newindex)", startTracing, stopTracing)
 			makeButton(tab, "Start Trace", UDim2.new(0, 4, 0, 26), UDim2.new(0, 100, 0, 22), startTracing)
 			makeButton(tab, "Stop Trace", UDim2.new(0, 108, 0, 26), UDim2.new(0, 100, 0, 22), stopTracing)
 			makeButton(tab, "Refresh", UDim2.new(0, 212, 0, 26), UDim2.new(0, 90, 0, 22), refreshTracer)
@@ -18479,7 +18483,7 @@ local function main()
 				watched = {}
 				statusText.Text = "Property watcher stopped"
 			end
-			registerHook("BashSuitePropertyWatch", "Property watcher connections", function() end, stopWatch)
+			registerHook("BashPentestPropertyWatch", "Property watcher connections", function() end, stopWatch)
 			makeButton(tab, "Watch Path", UDim2.new(1, -224, 0, 4), UDim2.new(0, 104, 0, 22), function()
 				stopWatch()
 				local inst = resolvePath(pathInput.Text)
@@ -18704,7 +18708,7 @@ local function main()
 				hooking = false
 				statusText.Text = "Network monitor stopped"
 			end
-			registerHook("BashSuiteNetwork", "Network traffic monitor", startNet, stopNet)
+			registerHook("BashPentestNetwork", "Network traffic monitor", startNet, stopNet)
 			makeButton(tab, "Start Monitor", UDim2.new(0, 4, 0, 26), UDim2.new(0, 110, 0, 22), startNet)
 			makeButton(tab, "Stop Monitor", UDim2.new(0, 118, 0, 26), UDim2.new(0, 110, 0, 22), stopNet)
 			makeButton(tab, "Save Log", UDim2.new(0, 232, 0, 26), UDim2.new(0, 100, 0, 22), function()
@@ -19208,11 +19212,11 @@ local function main()
 
 		-- Crash-safe autosave loop (one active generation)
 		local gen = {}
-		if getgenv then getgenv().BashSuiteAutosaveGen = gen end
+		if getgenv then getgenv().BashPentestAutosaveGen = gen end
 		task.spawn(function()
 			while true do
 				task.wait(15)
-				if getgenv and getgenv().BashSuiteAutosaveGen ~= gen then break end
+				if getgenv and getgenv().BashPentestAutosaveGen ~= gen then break end
 				pcall(function()
 					writeJsonFile("bashdex/bashdex_autosave.json", {
 						generatedAt = os.time(),
@@ -19248,27 +19252,12 @@ local function loadBashDexPlugins()
 	if not isfolder("bashdex/plugins") then makefolder("bashdex/plugins") end
 	writefile("bashdex/plugins/RemoteSpy.lua", plugin_src)
 	writefile("bashdex/plugins/BashTools.lua", bash_tools_src)
-	writefile("bashdex/plugins/BashSuite.lua", bash_suite_src)
+	writefile("bashdex/plugins/BashPentest.lua", bash_pentest_src)
+	if delfile then pcall(delfile, "bashdex/plugins/BashSuite.lua") end
 end
 
 loadBashDexPlugins()
-
--- If this was the first run, the plugin files were written after Main.Init; reload once so plugins appear.
-if Main and Main.Plugins and Main.Reinit then
-	local hasTools = false
-	for _, p in ipairs(Main.Plugins) do
-		if p.PluginData and (p.PluginData.Name == "BashTools" or p.PluginData.Name == "BashSuite" or p.PluginData.Name == "RemoteSpy") then
-			hasTools = true
-			break
-		end
-	end
-	if not hasTools and pcall then
-		task.spawn(function()
-			task.wait(0.2)
-			pcall(Main.Reinit)
-		end)
-	end
-end
+Main.Init()
 
 -- Adonis related 
 local function InitAdonisBypass()

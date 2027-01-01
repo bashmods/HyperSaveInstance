@@ -120,7 +120,7 @@ Sources live in `src/RemoteSpy.lua` and `src/BashTools.lua` and are embedded int
   - **Hooks** — hook manager UI reading `getgenv().BashDexHooks` / `BashDexRegisterHook`, enable/disable/remove hooks
   - **Players** — player list with teleport/copy, remote and attributes/tags world scan, plugin file list
     - Toolbar **Save All (All-In-One)**, **Full 1:1 Investigation** (save + categorized security scan -> `bashdex/investigation_report.json`), and **Load Results**
-- **Bash Suite** (`src/BashSuite.lua` -> `bashdex/plugins/BashSuite.lua`) — advanced pentesting + workspace QoL plugin:
+- **Bash Pentest** (`src/BashPentest.lua` -> `bashdex/plugins/BashPentest.lua`) — advanced pentesting + workspace QoL plugin:
   - **Fuzzer** — select/collect remotes and send mutated argument values, logs to `bashdex/fuzzer_log.json`
   - **Replay** — capture outgoing remote calls, save named sequences to `bashdex/replay_library.json`, replay them
   - **Tracer** — hooks `__namecall`, `__index`, `__newindex` call tracer with live log
